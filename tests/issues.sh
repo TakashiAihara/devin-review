@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Runs the "File the issues" step of review.yml against a fake gh and checks what it would file.
+set -euo pipefail
+
+. "$(dirname "$0")/lib.sh"
+extract issues "File the issues"
+
+mkdir "$work/bin"
+cat > "$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# Records each call with its argument boundaries. Answers a label list from the fixture, a
+# paginated issues list through the caller's own --jq, and keeps what an issue create is given.
+{ printf '%s\t' "$@"; printf '\n'; } >> "$FAKE/calls"
+filter= title= body_file=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --jq) filter=${args[i + 1]} ;;
+    --title) title=${args[i + 1]} ;;
+    --body-file) body_file=${args[i + 1]} ;;
+  esac
+done
+case "$1 $2" in
+  "label list")
+    [ ! -e "$FAKE/label_list_fails" ] || { echo "gh: label list refused" >&2; exit 1; }
+    # After a refused create, the list shows what the other run created.
+    if [ -e "$FAKE/label_create_fails" ] && grep -q "^label"$'\t'"create"$'\t' "$FAKE/calls"; then cat "$FAKE/labels_after"; else cat "$FAKE/labels"; fi ;;
+  "label create")
+    [ ! -e "$FAKE/label_create_fails" ] || { echo "gh: label already exists" >&2; exit 1; } ;;
+  "api --paginate")
+    [ ! -e "$FAKE/issue_list_fails" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+    jq -r "$filter" "$FAKE/issues.json" ;;
+  "issue create")
+    # A real gh may read stdin; the step has to keep the rest of its findings out of reach.
+    cat > /dev/null
+    n=$(($(cat "$FAKE/creates") + 1)); echo "$n" > "$FAKE/creates"
+    cp "$body_file" "$FAKE/body.$n"; printf '%s' "$title" > "$FAKE/title.$n"
+    [ -z "$(sed -n "${n}p" "$FAKE/create_rc")" ] || { echo "gh: HTTP 422" >&2; exit 1; }
+    echo "https://github.com/o/r/issues/$n" ;;
+  *) echo "fake gh: unexpected call: $*" >&2; exit 99 ;;
+esac
+EOF
+chmod +x "$work/bin/gh"
+
+# finding <path> <line> <severity> <title> <body>
+finding() { jq -nc --arg p "$1" --argjson l "$2" --arg s "$3" --arg t "$4" --arg b "$5" '{path: $p, line: $l, severity: $s, title: $t, body: $b}'; }
+# list <finding>...: a JSON array
+list() { printf '%s\n' "$@" | jq -sc .; }
+
+# run_step <findings JSON array>; the fixtures are the variables labels, issues, create_rc and
+# max below, and the files issue_list_fails / label_list_fails in $FAKE when set.
+labels=devin-review
+issues='[]'
+create_rc=
+max=10
+run_step() {
+  export FAKE="$work/fake"
+  rm -rf "$FAKE" "$work/rt"; mkdir -p "$FAKE" "$work/rt/findings"
+  echo 0 > "$FAKE/creates"; : > "$FAKE/calls"
+  printf '%s\n' "$labels" > "$FAKE/labels"
+  printf '%s' "$issues" > "$FAKE/issues.json"
+  printf '%s' "$create_rc" > "$FAKE/create_rc"
+  [ -z "${list_fails:-}" ] || : > "$FAKE/issue_list_fails"
+  [ -z "${label_fails:-}" ] || : > "$FAKE/label_list_fails"
+  [ -z "${label_create_fails:-}" ] || { : > "$FAKE/label_create_fails"; printf 'devin-review\n' > "$FAKE/labels_after"; }
+  printf '%s' "$1" > "$work/rt/findings/findings.json"
+  : > "$work/summary.md"
+  rc=0
+  PATH="$work/bin:$PATH" RUNNER_TEMP="$work/rt" GH_TOKEN=t MAX_ISSUES="$max" MODEL=swe-2-1-max REPO=o/r SHA=abc123 \
+    RUN_URL=https://github.com/o/r/actions/runs/9 GITHUB_STEP_SUMMARY="$work/summary.md" \
+    bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  creates=$(cat "$FAKE/creates")
+}
+# title_n <n>: the title the n-th issue was created with.
+title_n() { cat "$FAKE/title.$1"; }
+tab=$'\t'
+
+fp_a=5e22588d5106a694
+fp_b=2f5eda548ebed7ec
+fp_c=4893cb8967a72a60
+A=$(finding src/a.txt 3 high "Title A" "Body A")
+B=$(finding src/b.txt 7 low "Title B" "Body B")
+C=$(finding src/c.txt 9 medium "Title C" "Body C")
+D=$(finding src/d.txt 2 high "Title D" "Body D")
+
+run_step "$(list "$A")"
+printf '%s\n' \
+  'Body A' \
+  '' \
+  '- 場所: [src/a.txt:3](https://github.com/o/r/blob/abc123/src/a.txt#L3)' \
+  '- 重要度: high' \
+  '- モデル: swe-2-1-max' \
+  '- 実行: https://github.com/o/r/actions/runs/9' \
+  '' \
+  '<!-- devin-review:fingerprint=5e22588d5106a694 -->' > "$work/expected.body"
+check "a new finding: exits 0 and files one issue" '[ "$rc" = 0 ] && [ "$creates" = 1 ]'
+check "a new finding: the body is exactly the specified text" 'cmp -s "$FAKE/body.1" "$work/expected.body"'
+check "a new finding: the issue is created with its title and the label" \
+  'grep -qF "issue${tab}create${tab}-R${tab}o/r${tab}--title${tab}Title A${tab}--label${tab}devin-review${tab}--body-file${tab}" "$FAKE/calls"'
+check "a new finding: existing issues are listed through every page, open and closed, by label" \
+  'grep -qF "api${tab}--paginate${tab}repos/o/r/issues?state=all&labels=devin-review&per_page=100${tab}--jq${tab}" "$FAKE/calls"'
+check "a new finding: the summary says what happened" \
+  'grep -qx "devin-review: 1 findings, 1 filed, 0 skipped as already filed, 0 left over because of the limit of 10, 0 failed" "$work/summary.md" && grep -qx "devin-review: 1 findings, 1 filed, 0 skipped as already filed, 0 left over because of the limit of 10, 0 failed" "$work/step.out"'
+
+run_step "$(list "$(finding "docs/my file.md" 4 low "Title E" "Body E")")"
+check "a path with a space: the link is percent-encoded" \
+  'grep -qxF -- "- 場所: [docs/my file.md:4](https://github.com/o/r/blob/abc123/docs/my%20file.md#L4)" "$FAKE/body.1" && grep -qxF "<!-- devin-review:fingerprint=0d4d647d0abff182 -->" "$FAKE/body.1"'
+
+run_step "$(list "$A")"
+check "label exists: it is not created" '! grep -q "^label${tab}create${tab}" "$FAKE/calls"'
+check "label exists: it is looked up in the repository" 'grep -q "^label${tab}list${tab}" "$FAKE/calls" && grep -qF -- "-R${tab}o/r${tab}" "$FAKE/calls"'
+
+labels=$'bug\ndevin-review-old'
+run_step "$(list "$A")"
+check "only a similar label exists: the label is created, with a description" \
+  '[ "$rc" = 0 ] && grep -qF "label${tab}create${tab}devin-review${tab}-R${tab}o/r${tab}--description${tab}Findings from the devin-review workflow${tab}" "$FAKE/calls"'
+
+labels=
+run_step "$(list "$A")"
+check "no label exists: it is created once and the issue is still filed" \
+  '[ "$(grep -c "^label${tab}create${tab}" "$FAKE/calls")" = 1 ] && [ "$creates" = 1 ]'
+labels=
+
+# Another model's run creates the label between this run's list and its create.
+label_create_fails=1
+run_step "$(list "$A")"
+check "the label is created by another run meanwhile: the refused create is accepted and the issue is filed" \
+  '[ "$rc" = 0 ] && [ "$creates" = 1 ] && grep -q "^label${tab}create${tab}" "$FAKE/calls"'
+unset label_create_fails
+labels=devin-review
+
+issues='[{"number": 1, "state": "open", "body": "text\n\n<!-- devin-review:fingerprint=5e22588d5106a694 -->"},
+  {"number": 2, "state": "closed", "body": "<!-- devin-review:fingerprint=2f5eda548ebed7ec -->"},
+  {"number": 3, "body": null},
+  {"number": 4, "body": "quotes <!-- devin-review:fingerprint=zzzz --> which is not a fingerprint"}]'
+run_step "$(list "$A" "$B" "$C")"
+check "fingerprints in an open and a closed issue: both findings are skipped, the third is filed" \
+  '[ "$rc" = 0 ] && [ "$creates" = 1 ] && [ "$(title_n 1)" = "Title C" ]'
+check "fingerprints in an open and a closed issue: the summary counts the skips" \
+  'grep -qx "devin-review: 3 findings, 1 filed, 2 skipped as already filed, 0 left over because of the limit of 10, 0 failed" "$work/summary.md"'
+issues='[]'
+
+run_step "$(list "$A" "$(finding src/a.txt 40 low "Title A" "Another body")" "$B")"
+check "the same finding twice in one run: filed once" \
+  '[ "$rc" = 0 ] && [ "$creates" = 2 ] && [ "$(title_n 1)" = "Title A" ] && [ "$(title_n 2)" = "Title B" ]'
+check "the same finding twice in one run: the repeat is counted as skipped" 'grep -q "2 filed, 1 skipped as already filed" "$work/summary.md"'
+
+max=2
+run_step "$(list "$B" "$A" "$C" "$D")"
+check "MAX_ISSUES=2 over four findings: two issues, the two high ones, in input order" \
+  '[ "$rc" = 0 ] && [ "$creates" = 2 ] && [ "$(title_n 1)" = "Title A" ] && [ "$(title_n 2)" = "Title D" ]'
+check "MAX_ISSUES=2 over four findings: the summary counts what was left over" \
+  'grep -qx "devin-review: 4 findings, 2 filed, 0 skipped as already filed, 2 left over because of the limit of 2, 0 failed" "$work/summary.md"'
+max=3
+run_step "$(list "$B" "$A" "$C" "$D")"
+check "MAX_ISSUES=3: high, high, then medium before low" \
+  '[ "$creates" = 3 ] && [ "$(title_n 1)" = "Title A" ] && [ "$(title_n 2)" = "Title D" ] && [ "$(title_n 3)" = "Title C" ]'
+max=0
+run_step "$(list "$A")"
+check "MAX_ISSUES=0: nothing is filed and the finding is counted as left over" \
+  '[ "$rc" = 0 ] && [ "$creates" = 0 ] && grep -q "1 left over" "$work/summary.md"'
+max=ten
+run_step "$(list "$A")"
+check "MAX_ISSUES that is not a whole number: fails with an error annotation and files nothing" \
+  '[ "$rc" = 1 ] && grep -q "^::error::" "$work/step.out" && [ "$creates" = 0 ]'
+max=10
+
+list_fails=1
+run_step "$(list "$A" "$B")"
+check "listing issues fails: the step fails and files nothing" '[ "$rc" != 0 ] && [ "$creates" = 0 ]'
+unset list_fails
+label_fails=1
+run_step "$(list "$A" "$B")"
+check "listing labels fails: the step fails and files nothing" '[ "$rc" != 0 ] && [ "$creates" = 0 ]'
+unset label_fails
+
+create_rc=$'1\n'
+run_step "$(list "$A" "$B" "$C")"
+check "the first create fails: the other two are still attempted" '[ "$creates" = 3 ]'
+check "the first create fails: the step exits non-zero with an error annotation" '[ "$rc" = 1 ] && grep -q "^::error::.*$fp_a" "$work/step.out"'
+check "the first create fails: the summary counts it" 'grep -qx "devin-review: 3 findings, 2 filed, 0 skipped as already filed, 0 left over because of the limit of 10, 1 failed" "$work/summary.md"'
+create_rc=
+
+run_step '[]'
+check "no findings: exits 0 and files nothing" '[ "$rc" = 0 ] && [ "$creates" = 0 ] && grep -q "0 findings, 0 filed" "$work/summary.md"'
+
+finish
