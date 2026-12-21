@@ -36,12 +36,12 @@ cfg="$home/.config/devin/config.json"
 check "config.json: every read_config_from source is false, including agents_standard and cloud" \
   'jq -e ".read_config_from == {claude: false, cursor: false, windsurf: false, copilot: false, codex: false, kiro: false, opencode: false, zed: false, agents_standard: false, cloud: false}" "$cfg" > /dev/null'
 check "config.json: the deny list is exactly the specified one" \
-  'jq -e ".permissions.deny == [\"exec\", \"edit\", \"write\", \"Fetch(https://*)\", \"Fetch(http://*)\", \"mcp__*\", \"Read(/devin-home/**)\", \"web_search\", \"webfetch\", \"browser_preview\", \"read_page_content\", \"run_subagent\", \"read_subagent\", \"add_workspace_directory\", \"request_scope\", \"mcp_call_tool\", \"mcp_list_servers\", \"mcp_list_tools\", \"mcp_read_resource\", \"notebook_edit\", \"write_to_process\", \"kill_shell\", \"skill\"]" "$cfg" > /dev/null'
+  'jq -e ".permissions.deny == [\"exec\", \"edit\", \"write\", \"Fetch(https://*)\", \"Fetch(http://*)\", \"mcp__*\", \"Read(/devin-home/**)\", \"web_search\", \"webfetch\", \"browser_preview\", \"read_page_content\", \"run_subagent\", \"read_subagent\", \"add_workspace_directory\", \"request_scope\", \"mcp_call_tool\", \"mcp_list_servers\", \"mcp_list_tools\", \"mcp_read_resource\", \"notebook_edit\", \"write_to_process\", \"kill_shell\", \"skill\", \"grep\"]" "$cfg" > /dev/null'
 check "config.json: permissions holds nothing but deny" 'jq -e ".permissions | keys == [\"deny\"]" "$cfg" > /dev/null'
 check "config.json: auto updates and subagents are off" 'jq -e ".auto_update == false and .subagents_enabled == false" "$cfg" > /dev/null'
 check "config.json: it has no other top-level key" 'jq -e "keys == [\"auto_update\", \"permissions\", \"read_config_from\", \"subagents_enabled\"]" "$cfg" > /dev/null'
 
-check "prompt.md: starts with the review prompt" '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ]'
+check "prompt.md: starts with the review prompt" '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try." ]'
 check "prompt.md: with no instructions it ends with the prompt" '[ "$(tail -n 1 "$home/prompt.md")" = "Reply with [] when you find nothing." ]'
 check "prompt.md: with no instructions there is no instructions heading" '! grep -q "^## Instructions for this repository" "$home/prompt.md"'
 
@@ -50,12 +50,12 @@ printf '%s\n' '' '## Instructions for this repository' '' 'Be strict.' > "$work/
 check "prompt.md: non-empty instructions follow under a heading" \
   '[ "$rc" = 0 ] && [ "$(tail -n 4 "$home/prompt.md")" = "$(cat "$work/expected.tail")" ]'
 check "prompt.md: the review prompt is still first when instructions follow" \
-  '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ] && grep -qx "Reply with \[\] when you find nothing." "$home/prompt.md"'
+  '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try." ] && grep -qx "Reply with \[\] when you find nothing." "$home/prompt.md"'
 
 run_home 'sk-abcd' $'Be strict.\n' $'\nAlready reported (do not report these again, even in other words):\n\n- open src/a.txt: Title A\n- closed Title B\n'
 printf '%s\n' '' '## Instructions for this repository' '' 'Be strict.' '' 'Already reported (do not report these again, even in other words):' '' '- open src/a.txt: Title A' '- closed Title B' > "$work/expected.tail"
 check "prompt.md: the reported issues follow the instructions" \
-  '[ "$rc" = 0 ] && [ "$(tail -n 9 "$home/prompt.md")" = "$(cat "$work/expected.tail")" ] && [ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ]'
+  '[ "$rc" = 0 ] && [ "$(tail -n 9 "$home/prompt.md")" = "$(cat "$work/expected.tail")" ] && [ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try." ]'
 
 run_home 'sk-abcd' '' $'\nAlready reported (do not report these again, even in other words):\n\n- open Title A\n'
 check "prompt.md: the reported issues alone end the prompt" \

@@ -174,6 +174,9 @@ jobs:
           echo "::add-mask::$key"
           mkdir -p "$home/.local/share/devin" "$home/.config/devin"
           printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.codeium.com"\ndevin_webapp_host = "app.devin.ai"\ndevin_api_url = "https://api.devin.ai"\n' "$key" > "$home/.local/share/devin/credentials.toml"
+          # grep is denied as a whole: a recursive grep from / returned files under /devin-home
+          # that Read(/devin-home/**) hides from read (measured on 3000.17.27), and a deny on /
+          # itself also denies everything under it, the repository included.
           cat > "$home/.config/devin/config.json" <<'EOF'
           {
             "auto_update": false,
@@ -196,13 +199,13 @@ jobs:
                 "web_search", "webfetch", "browser_preview", "read_page_content",
                 "run_subagent", "read_subagent", "add_workspace_directory", "request_scope",
                 "mcp_call_tool", "mcp_list_servers", "mcp_list_tools", "mcp_read_resource",
-                "notebook_edit", "write_to_process", "kill_shell", "skill"
+                "notebook_edit", "write_to_process", "kill_shell", "skill", "grep"
               ]
             }
           }
           EOF
           cat > "$home/prompt.md" <<'EOF'
-          You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try.
+          You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try.
 
           Report real problems a careful senior reviewer would raise: bugs, security issues, data loss, race conditions, broken error handling, documentation that contradicts the code. Do not report style, naming or formatting unless the instructions below ask for it. Report each problem once, at the line where it is best fixed. Only report what you verified by reading the code; if you are not sure, leave it out.
 
