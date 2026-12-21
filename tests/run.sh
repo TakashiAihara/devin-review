@@ -113,6 +113,14 @@ run_step $'0|\n0||[]\n'
 check "an empty reply with exit 0 and no known message: not retried, the step fails" '[ "$rc" = 1 ] && [ "$devin_n" = 1 ]'
 check "an empty reply with exit 0 and no known message: the error says there was no reply after 1 attempts" 'grep -qx "::error::Devin ended without a reply after 1 attempts" "$work/step.out"'
 
+run_step $'0|Error: Authentication failed: that API key was rejected by the Windsurf API server: Service key has expired\n0||[]\n'
+check "a revoked key with exit 0: not retried, the step fails and names the key" \
+  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token" "$work/step.out" && ! grep -q "without a reply" "$work/step.out"'
+
+run_step $'1|Model list unavailable (could not fetch model configs from server)\n0||[]\n'
+check "an unknown key with exit 1: not retried, the step fails with 1 and names the key" \
+  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token" "$work/step.out"'
+
 run_step $'2|boom\n0||[]\n'
 check "another failure: not retried, the step fails with Devin's exit code" '[ "$rc" = 2 ] && [ "$devin_n" = 1 ]'
 check "another failure: the tail of stderr is in the log" 'grep -qx "boom" "$work/step.out"'

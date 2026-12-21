@@ -268,7 +268,14 @@ jobs:
             break
           done
           tail -n 50 /devin-home/out/stderr.log
-          if [ ! -s /devin-home/out/reply.md ]; then
+          # A refused key ends -p with exit 0 or 1 depending on where it is caught (measured on
+          # 3000.17.27: "Authentication failed: ..." for a revoked token, "Model list unavailable"
+          # for a key the server does not know), so it is named here instead of surfacing as an
+          # empty reply or a JSON error.
+          if grep -qE 'Authentication failed|Model list unavailable' /devin-home/attempt.err; then
+            echo "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token"
+            [ "$rc" != 0 ] || rc=1
+          elif [ ! -s /devin-home/out/reply.md ]; then
             echo "::error::Devin ended without a reply after $attempt attempts"
             [ "$rc" != 0 ] || rc=1
           fi
