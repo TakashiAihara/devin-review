@@ -225,7 +225,9 @@ jobs:
         run: |
           export_dir="$RUNNER_TEMP/devin-review/repo"
           mkdir -p "$export_dir"
-          git archive HEAD | tar -x -C "$export_dir"
+          # The tracked files as checked out, not git archive: archive applies export-ignore and
+          # export-subst from .gitattributes, which would drop or rewrite files under review.
+          git ls-files -z | tar --null -T - -cf - | tar -x -C "$export_dir"
           # Every .devin, not only the root's: whether Devin reads a nested one is not measured.
           find "$export_dir" -name .devin -prune -exec rm -rf {} +
           [ -z "$(find "$export_dir" -name .devin -print -quit)" ] || { echo "::error::a .devin path is still in the export"; exit 1; }
@@ -300,7 +302,7 @@ jobs:
           # The prompt asks for one json block; the last one wins if the model wrote prose with
           # an example before it.
           if ! block=$(awk '
-            /^```json[ \t\r]*$/ { inblock = 1; cur = ""; next }
+            /^```[Jj][Ss][Oo][Nn][ \t\r]*$/ { inblock = 1; cur = ""; next }
             inblock && /^```[ \t\r]*$/ { inblock = 0; last = cur; found = 1; next }
             inblock { cur = cur $0 "\n" }
             END { printf "%s", last; exit !found }

@@ -56,6 +56,11 @@ Correction:
 \`\`\`"
 check "two json blocks: the last one is taken" '[ "$rc" = 0 ] && json_is "[{\"path\":\"src/a.txt\",\"line\":3,\"severity\":\"high\",\"title\":\"Title A\",\"body\":\"Body A\"}]"'
 
+run_step "\`\`\`JSON
+[$a1]
+\`\`\`"
+check "an upper-case JSON fence: the block is read" '[ "$rc" = 0 ] && json_is "[{\"path\":\"src/a.txt\",\"line\":3,\"severity\":\"high\",\"title\":\"Title A\",\"body\":\"Body A\"}]"'
+
 run_step '[]'
 check "[] as the whole reply: zero findings" '[ "$rc" = 0 ] && json_is "[]" && grep -qx "0 findings read, 0 dropped, 0 kept" "$work/step.out"'
 
