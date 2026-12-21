@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Sourced by the tests: extracts a step of review.yml by name and counts checks.
-# The tests export no runner variables themselves, so a value from the parent session cannot
-# make one pass.
+# Variables the parent session exports (a runner sets all of these) are inherited by the steps
+# run here unless unset, so they are unset below and each test passes what its step reads.
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 
 unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset RUNNER_TEMP GITHUB_WORKSPACE GITHUB_OUTPUT GITHUB_STEP_SUMMARY DEVIN_API_KEY
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # extract <job> <step name>: writes the step's script to $work/step.sh. The step has to name

@@ -23,7 +23,8 @@ run_step() {
   mkdir -p "$(dirname "$reply")"
   printf '%s' "$1" > "$reply"
   rc=0
-  (cd "$repo" && RUNNER_TEMP="$work/rt" bash -eo pipefail "$work/step.sh") > "$work/step.out" 2>&1 || rc=$?
+  : > "$work/summary.md"
+  (cd "$repo" && RUNNER_TEMP="$work/rt" GITHUB_STEP_SUMMARY="$work/summary.md" bash -eo pipefail "$work/step.sh") > "$work/step.out" 2>&1 || rc=$?
 }
 # json_is <expected compact JSON>: findings.json holds exactly this.
 json_is() { [ "$(jq -c . "$result")" = "$1" ]; }
@@ -77,6 +78,12 @@ run_step "\`\`\`json
 \`\`\`"
 check "a title of exactly 200 characters after trimming: accepted" '[ "$rc" = 0 ] && [ "$(jq ".[0].title | length" "$result")" = 200 ]'
 
+title200ja=$(printf 'あ%.0s' $(seq 200))
+run_step "\`\`\`json
+[{\"path\": \"src/a.txt\", \"line\": 3, \"severity\": \"high\", \"title\": \"$title200ja\", \"body\": \"B\"}]
+\`\`\`"
+check "a Japanese title of exactly 200 characters (600 bytes): accepted" '[ "$rc" = 0 ] && [ "$(jq ".[0].title | length" "$result")" = 200 ]'
+
 body60000=$(head -c 60000 /dev/zero | tr '\0' 'x')
 run_step "\`\`\`json
 [{\"path\": \"src/a.txt\", \"line\": 3, \"severity\": \"high\", \"title\": \"T\", \"body\": \"$body60000\"}]
@@ -101,6 +108,9 @@ rejects "an empty title" "\`\`\`json
 [{\"path\": \"src/a.txt\", \"line\": 3, \"severity\": \"low\", \"title\": \"   \", \"body\": \"REPLYMARK\"}]
 \`\`\`"
 title201=$(head -c 201 /dev/zero | tr '\0' 'x')
+rejects "a Japanese title of 201 characters" "\`\`\`json
+[{\"path\": \"src/a.txt\", \"line\": 3, \"severity\": \"low\", \"title\": \"${title200ja}あ\", \"body\": \"REPLYMARK\"}]
+\`\`\`"
 rejects "a title over 200 characters" "\`\`\`json
 [{\"path\": \"src/a.txt\", \"line\": 3, \"severity\": \"low\", \"title\": \"$title201\", \"body\": \"REPLYMARK\"}]
 \`\`\`"
@@ -138,6 +148,8 @@ REPLYMARK'
 
 rejects "a reply holding a workflow command" '::error::planted
 REPLYMARK'
+check "a reply holding a workflow command: it is printed after commands are stopped, not before" \
+  '[ "$(grep -n "^::stop-commands::" "$work/step.out" | cut -d: -f1)" -lt "$(grep -n "^::error::planted$" "$work/step.out" | cut -d: -f1)" ] && [ "$(grep -n "^::error::planted$" "$work/step.out" | cut -d: -f1)" -lt "$(grep -n "^REPLYMARK$" "$work/step.out" | cut -d: -f1)" ]'
 check "a reply holding a workflow command: commands are stopped around the printed reply" \
   '[ "$(grep -c "^::stop-commands::[0-9a-f]\{32\}$" "$work/step.out")" = 1 ] && [ "$(tail -n 1 "$work/step.out")" = "::$(sed -n "s/^::stop-commands:://p" "$work/step.out")::" ]'
 
@@ -157,6 +169,18 @@ run_step "\`\`\`json
 check "paths that are not a tracked file (untracked, a directory, a glob, missing, empty): dropped, the tracked one kept" \
   '[ "$rc" = 0 ] && json_is "[{\"path\":\"src/a.txt\",\"line\":3,\"severity\":\"high\",\"title\":\"Title A\",\"body\":\"Body A\"}]"'
 check "paths that are not a tracked file: the log counts the drops" 'grep -qx "6 findings read, 5 dropped, 1 kept" "$work/step.out"'
+check "paths that are not a tracked file: the step summary counts the drops" 'grep -qx "devin-review: 6 findings read, 5 dropped, 1 kept" "$work/summary.md"'
+
+run_step "\`\`\`json
+[{\"path\": \"/repo/src/a.txt\", \"line\": 3, \"severity\": \"high\", \"title\": \"Title A\", \"body\": \"Body A\"}, {\"path\": \"./src/b.txt\", \"line\": 1, \"severity\": \"low\", \"title\": \"Title B\", \"body\": \"Body B\"}, {\"path\": \"/repo/src/new.txt\", \"line\": 1, \"severity\": \"low\", \"title\": \"Title N\", \"body\": \"Body N\"}]
+\`\`\`"
+check "paths written as /repo/x and ./x: stripped and kept, an untracked one still dropped" \
+  '[ "$rc" = 0 ] && json_is "[{\"path\":\"src/a.txt\",\"line\":3,\"severity\":\"high\",\"title\":\"Title A\",\"body\":\"Body A\"},{\"path\":\"src/b.txt\",\"line\":1,\"severity\":\"low\",\"title\":\"Title B\",\"body\":\"Body B\"}]" && grep -qx "3 findings read, 1 dropped, 2 kept" "$work/step.out"'
+
+run_step "\`\`\`json
+[{\"path\": \"src/a.txt\", \"line\": 1.0, \"severity\": \"low\", \"title\": \"T\", \"body\": \"B\"}]
+\`\`\`"
+check "a line written as 1.0: becomes 1" '[ "$rc" = 0 ] && grep -qF "\"line\":1," "$result" && ! grep -qF "1.0" "$result"'
 
 run_step "\`\`\`json
 [$new1]

@@ -102,6 +102,19 @@ expect_fail "an entry's instructions over 20000 characters" "reviews:
       instructions: $(head -c 20001 /dev/zero | tr '\0' 'a')" "over 20000 characters"
 expect_fail "a file that is not YAML" 'reviews: [unclosed' "not valid YAML"
 
+run_step 'reviews:
+  instructions: " \n\t "
+  path_instructions:
+    - path: "src/**"
+      instructions: Rule.'
+printf '\n### Files matching src/**\n\nRule.\n' > "$work/expected"
+check "a whitespace-only reviews.instructions next to a path entry: treated as absent, only the entry is written" '[ "$rc" = 0 ] && cmp -s "$out" "$work/expected"'
+check "a whitespace-only reviews.instructions: the log says it was ignored" 'grep -qx "reviews.instructions is blank, ignored" "$work/step.out"'
+expect_fail "an empty reviews.instructions and nothing else" 'reviews:
+  instructions: ""' "needs reviews.instructions or reviews.path_instructions"
+expect_fail "a whitespace-only reviews.instructions and nothing else" 'reviews:
+  instructions: "  \n  "' "needs reviews.instructions or reviews.path_instructions"
+
 run_step "reviews:
   instructions: $(head -c 20000 /dev/zero | tr '\0' 'a')"
 check "reviews.instructions of exactly 20000 characters: accepted" '[ "$rc" = 0 ] && [ "$(wc -c < "$out")" -eq 20001 ]'

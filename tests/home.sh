@@ -7,11 +7,12 @@ extract review "Write the Devin home"
 
 home="$work/rt/devin-review/home"
 
-# run_home <key> [instructions.md content]
+# run_home <key> [instructions.md content] [reported.md content]
 run_home() {
   rm -rf "$work/rt"
   (umask 077; mkdir -p "$home")
   [ -z "${2:-}" ] || printf '%s' "$2" > "$home/instructions.md"
+  [ -z "${3:-}" ] || printf '%s' "$3" > "$home/reported.md"
   rc=0
   RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
@@ -28,14 +29,17 @@ check "key with whitespace: exits 0" '[ "$rc" = 0 ]'
 check "key with whitespace: credentials.toml is exactly the four lines" 'cmp -s "$creds" "$work/expected.toml"'
 check "key with whitespace: credentials.toml is mode 600" '[ -n "$(find "$creds" -perm 600)" ]'
 check "key with whitespace: the directory holding it is mode 700" '[ -n "$(find "$home/.local/share/devin" -maxdepth 0 -perm 700)" ]'
-check "key with whitespace: the key is not in the log" '! grep -q "sk-ab" "$work/step.out"'
+check "key with whitespace: the trimmed key is masked, and the log holds it only in that command" \
+  'grep -qx "::add-mask::sk-abcd_9-Z" "$work/step.out" && [ "$(grep -c "sk-ab" "$work/step.out")" = 1 ]'
 
 cfg="$home/.config/devin/config.json"
-check "config.json: every read_config_from source is false" \
-  'jq -e ".read_config_from == {claude: false, cursor: false, windsurf: false, copilot: false, codex: false, kiro: false, opencode: false, zed: false}" "$cfg" > /dev/null'
+check "config.json: every read_config_from source is false, including agents_standard and cloud" \
+  'jq -e ".read_config_from == {claude: false, cursor: false, windsurf: false, copilot: false, codex: false, kiro: false, opencode: false, zed: false, agents_standard: false, cloud: false}" "$cfg" > /dev/null'
 check "config.json: the deny list is exactly the specified one" \
-  'jq -e ".permissions.deny == [\"exec\", \"edit\", \"write\", \"Fetch(https://*)\", \"Fetch(http://*)\", \"mcp__*\", \"Read(/devin-home/**)\"]" "$cfg" > /dev/null'
+  'jq -e ".permissions.deny == [\"exec\", \"edit\", \"write\", \"Fetch(https://*)\", \"Fetch(http://*)\", \"mcp__*\", \"Read(/devin-home/**)\", \"web_search\", \"webfetch\", \"browser_preview\", \"read_page_content\", \"run_subagent\", \"read_subagent\", \"add_workspace_directory\", \"request_scope\", \"mcp_call_tool\", \"mcp_list_servers\", \"mcp_list_tools\", \"mcp_read_resource\", \"notebook_edit\", \"write_to_process\", \"kill_shell\", \"skill\"]" "$cfg" > /dev/null'
 check "config.json: permissions holds nothing but deny" 'jq -e ".permissions | keys == [\"deny\"]" "$cfg" > /dev/null'
+check "config.json: auto updates and subagents are off" 'jq -e ".auto_update == false and .subagents_enabled == false" "$cfg" > /dev/null'
+check "config.json: it has no other top-level key" 'jq -e "keys == [\"auto_update\", \"permissions\", \"read_config_from\", \"subagents_enabled\"]" "$cfg" > /dev/null'
 
 check "prompt.md: starts with the review prompt" '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ]'
 check "prompt.md: with no instructions it ends with the prompt" '[ "$(tail -n 1 "$home/prompt.md")" = "Reply with [] when you find nothing." ]'
@@ -45,12 +49,24 @@ run_home 'sk-abcd' $'Be strict.\n'
 printf '%s\n' '' '## Instructions for this repository' '' 'Be strict.' > "$work/expected.tail"
 check "prompt.md: non-empty instructions follow under a heading" \
   '[ "$rc" = 0 ] && [ "$(tail -n 4 "$home/prompt.md")" = "$(cat "$work/expected.tail")" ]'
+check "prompt.md: the review prompt is still first when instructions follow" \
+  '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ] && grep -qx "Reply with \[\] when you find nothing." "$home/prompt.md"'
+
+run_home 'sk-abcd' $'Be strict.\n' $'\nAlready reported (do not report these again, even in other words):\n\n- open src/a.txt: Title A\n- closed Title B\n'
+printf '%s\n' '' '## Instructions for this repository' '' 'Be strict.' '' 'Already reported (do not report these again, even in other words):' '' '- open src/a.txt: Title A' '- closed Title B' > "$work/expected.tail"
+check "prompt.md: the reported issues follow the instructions" \
+  '[ "$rc" = 0 ] && [ "$(tail -n 9 "$home/prompt.md")" = "$(cat "$work/expected.tail")" ] && [ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read, grep and glob tools; you cannot run commands, edit files or fetch URLs, and you must not try." ]'
+
+run_home 'sk-abcd' '' $'\nAlready reported (do not report these again, even in other words):\n\n- open Title A\n'
+check "prompt.md: the reported issues alone end the prompt" \
+  '[ "$(tail -n 3 "$home/prompt.md")" = "$(printf "Already reported (do not report these again, even in other words):\n\n- open Title A")" ] && ! grep -q "^## Instructions for this repository" "$home/prompt.md"'
 
 for bad in 'sk-LEAKCHECK-9f3a"x' $'sk-LEAKCHECK-9f3a\x27' 'sk-LEAKCHECK-9f3a.b' 'sk-LEAKCHECK-é' 'sk-LEAKCHECK$(id)' $'sk-LEAKCHECK\fb'; do
   run_home "$bad"
   check "refused key '${bad:0:12}...': fails with an error annotation" '[ "$rc" = 1 ] && grep -q "^::error::" "$work/step.out"'
   check "refused key '${bad:0:12}...': the output holds no part of the key" '! grep -qi "leakcheck" "$work/step.out" && ! grep -q "9f3a" "$work/step.out"'
   check "refused key '${bad:0:12}...': no credentials file is written" '[ ! -e "$creds" ]'
+  check "refused key '${bad:0:12}...': nothing is masked" '! grep -q "add-mask" "$work/step.out"'
 done
 
 run_home $' \t\r\n '

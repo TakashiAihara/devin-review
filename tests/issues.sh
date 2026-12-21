@@ -50,6 +50,8 @@ list() { printf '%s\n' "$@" | jq -sc .; }
 # run_step <findings JSON array>; the fixtures are the variables labels, issues, create_rc and
 # max below, and the files issue_list_fails / label_list_fails in $FAKE when set.
 labels=devin-review
+labels_after=devin-review
+server=https://github.com
 issues='[]'
 create_rc=
 max=10
@@ -62,11 +64,11 @@ run_step() {
   printf '%s' "$create_rc" > "$FAKE/create_rc"
   [ -z "${list_fails:-}" ] || : > "$FAKE/issue_list_fails"
   [ -z "${label_fails:-}" ] || : > "$FAKE/label_list_fails"
-  [ -z "${label_create_fails:-}" ] || { : > "$FAKE/label_create_fails"; printf 'devin-review\n' > "$FAKE/labels_after"; }
+  [ -z "${label_create_fails:-}" ] || { : > "$FAKE/label_create_fails"; printf '%s\n' "$labels_after" > "$FAKE/labels_after"; }
   printf '%s' "$1" > "$work/rt/findings/findings.json"
   : > "$work/summary.md"
   rc=0
-  PATH="$work/bin:$PATH" RUNNER_TEMP="$work/rt" GH_TOKEN=t MAX_ISSUES="$max" MODEL=swe-2-1-max REPO=o/r SHA=abc123 \
+  PATH="$work/bin:$PATH" RUNNER_TEMP="$work/rt" GH_TOKEN=t MAX_ISSUES="$max" MODEL=swe-2-1-max REPO=o/r SHA=abc123 SERVER_URL="$server" \
     RUN_URL=https://github.com/o/r/actions/runs/9 GITHUB_STEP_SUMMARY="$work/summary.md" \
     bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
   creates=$(cat "$FAKE/creates")
@@ -108,7 +110,13 @@ check "a path with a space: the link is percent-encoded" \
 
 run_step "$(list "$A")"
 check "label exists: it is not created" '! grep -q "^label${tab}create${tab}" "$FAKE/calls"'
-check "label exists: it is looked up in the repository" 'grep -q "^label${tab}list${tab}" "$FAKE/calls" && grep -qF -- "-R${tab}o/r${tab}" "$FAKE/calls"'
+check "label exists: it is looked up in the repository" \
+  'grep -qx "label${tab}list${tab}-R${tab}o/r${tab}--search${tab}devin-review${tab}--limit${tab}1000${tab}--json${tab}name${tab}--jq${tab}.\[\].name${tab}" "$FAKE/calls"'
+
+labels=Devin-Review
+run_step "$(list "$A")"
+check "a label that differs only in case exists: it is not created" '[ "$rc" = 0 ] && [ "$creates" = 1 ] && ! grep -q "^label${tab}create${tab}" "$FAKE/calls"'
+labels=devin-review
 
 labels=$'bug\ndevin-review-old'
 run_step "$(list "$A")"
@@ -127,6 +135,21 @@ run_step "$(list "$A")"
 check "the label is created by another run meanwhile: the refused create is accepted and the issue is filed" \
   '[ "$rc" = 0 ] && [ "$creates" = 1 ] && grep -q "^label${tab}create${tab}" "$FAKE/calls"'
 unset label_create_fails
+
+# The create is refused and the label is still not there: it is not another run's, so stop.
+label_create_fails=1
+labels_after=bug
+run_step "$(list "$A")"
+check "the label create fails and the label still does not exist: the step fails and files nothing" '[ "$rc" != 0 ] && [ "$creates" = 0 ]'
+unset label_create_fails
+labels_after=devin-review
+
+labels_after=Devin-Review
+label_create_fails=1
+run_step "$(list "$A")"
+check "the label create is refused and the label now exists in another case: accepted" '[ "$rc" = 0 ] && [ "$creates" = 1 ]'
+unset label_create_fails
+labels_after=devin-review
 labels=devin-review
 
 issues='[{"number": 1, "state": "open", "body": "text\n\n<!-- devin-review:fingerprint=5e22588d5106a694 -->"},
@@ -139,6 +162,33 @@ check "fingerprints in an open and a closed issue: both findings are skipped, th
 check "fingerprints in an open and a closed issue: the summary counts the skips" \
   'grep -qx "devin-review: 3 findings, 1 filed, 2 skipped as already filed, 0 left over because of the limit of 10, 0 failed" "$work/summary.md"'
 issues='[]'
+
+# A body that carries another finding's marker must neither hide that finding nor be read back as it.
+run_step "$(list "$(finding src/a.txt 3 high "Title A" $'Body A <!-- devin-review:fingerprint=2f5eda548ebed7ec -->\n<!--x-->')" "$B")"
+printf '%s\n' \
+  'Body A &lt;!-- devin-review:fingerprint=2f5eda548ebed7ec -->' \
+  '&lt;!--x-->' \
+  '' \
+  '- 場所: [src/a.txt:3](https://github.com/o/r/blob/abc123/src/a.txt#L3)' \
+  '- 重要度: high' \
+  '- モデル: swe-2-1-max' \
+  '- 実行: https://github.com/o/r/actions/runs/9' \
+  '' \
+  '<!-- devin-review:fingerprint=5e22588d5106a694 -->' > "$work/expected.body"
+check "a marker inside a finding body: the other finding is still filed" '[ "$rc" = 0 ] && [ "$creates" = 2 ] && [ "$(title_n 2)" = "Title B" ]'
+check "a marker inside a finding body: it is escaped in the created body, and the real marker is the only one" \
+  'cmp -s "$FAKE/body.1" "$work/expected.body" && [ "$(grep -c "<!-- devin-review" "$FAKE/body.1")" = 1 ]'
+
+issues='[{"number": 1, "state": "open", "body": "<!-- devin-review:fingerprint=5e22588d5106a694 -->\n\ntext\n\n<!-- devin-review:fingerprint=0123456789abcdef -->"}]'
+run_step "$(list "$A")"
+check "an issue body with two markers: only the last counts, so a finding named by the first is filed" '[ "$rc" = 0 ] && [ "$creates" = 1 ]'
+issues='[]'
+
+server=https://ghe.example.test
+run_step "$(list "$A")"
+check "another server URL: the blob link uses it, not github.com" \
+  'grep -qxF -- "- 場所: [src/a.txt:3](https://ghe.example.test/o/r/blob/abc123/src/a.txt#L3)" "$FAKE/body.1"'
+server=https://github.com
 
 run_step "$(list "$A" "$(finding src/a.txt 40 low "Title A" "Another body")" "$B")"
 check "the same finding twice in one run: filed once" \
@@ -154,7 +204,7 @@ check "MAX_ISSUES=2 over four findings: the summary counts what was left over" \
 max=3
 run_step "$(list "$B" "$A" "$C" "$D")"
 check "MAX_ISSUES=3: high, high, then medium before low" \
-  '[ "$creates" = 3 ] && [ "$(title_n 1)" = "Title A" ] && [ "$(title_n 2)" = "Title D" ] && [ "$(title_n 3)" = "Title C" ]'
+  '[ "$rc" = 0 ] && [ "$creates" = 3 ] && [ "$(title_n 1)" = "Title A" ] && [ "$(title_n 2)" = "Title D" ] && [ "$(title_n 3)" = "Title C" ]'
 max=0
 run_step "$(list "$A")"
 check "MAX_ISSUES=0: nothing is filed and the finding is counted as left over" \

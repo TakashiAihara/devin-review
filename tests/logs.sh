@@ -67,4 +67,30 @@ run_step
 go $' \t\n'
 check "a secret of only whitespace: nothing to look for, exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
 
+findings="$work/rt/devin-review/findings.json"
+
+run_step
+printf '[{"path":"a","body":"clean"}]\n' > "$findings"
+go "$key"
+check "findings without the key: exits 0 and the file stays for the upload" '[ "$rc" = 0 ] && [ -f "$findings" ] && [ -d "$bundle" ]'
+
+run_step
+go "$key"
+check "no findings file (the step before it failed): exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
+
+run_step
+printf '[{"path":"a","body":"x %s y"}]\n' "$key" > "$findings"
+go "$key"
+check "key in findings.json: fails, deletes the findings and the bundle, and names no key" \
+  '[ "$rc" = 1 ] && [ ! -e "$findings" ] && [ ! -e "$bundle" ] && grep -q "^::error::" "$work/step.out" && ! grep -q "9f3a" "$work/step.out"'
+
+wf="$root/.github/workflows/review.yml"
+step_index() { yq ".jobs.review.steps | to_entries | .[] | select($1) | .key" "$wf"; }
+collect_i=$(step_index '.value.name == "Collect the logs"')
+upload_i=$(step_index '.value.with.name == "devin-review-findings-${{ steps.inputs.outputs.slug }}"')
+check "the findings upload comes after the collect step" '[ -n "$collect_i" ] && [ -n "$upload_i" ] && [ "$collect_i" -lt "$upload_i" ]'
+check "the findings upload runs only when the collect step succeeded" \
+  '[ "$(yq ".jobs.review.steps[$upload_i].if" "$wf")" = "steps.collect.outcome == '"'"'success'"'"'" ]'
+check "the findings are kept 7 days" '[ "$(yq ".jobs.review.steps[$upload_i].with.retention-days" "$wf")" = 7 ]'
+
 finish

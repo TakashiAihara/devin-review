@@ -36,12 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     # Three attempts of 40 minutes each, plus the install.
     timeout-minutes: 150
-    # Reviews of one repository and model wait in turn: they share one rate limit.
+    # Reviews of one repository and model wait in turn: they share one rate limit. With the
+    # default queue a newer waiting run replaces the one already waiting, so a scheduled run
+    # would silently go missing; max keeps up to 100 waiting.
     concurrency:
       group: devin-review-${{ github.repository }}-${{ inputs.model }}
       cancel-in-progress: false
+      queue: max
+    # issues: read is for listing the issues already filed, which go into the prompt.
     permissions:
       contents: read
+      issues: read
     outputs:
       slug: ${{ steps.inputs.outputs.slug }}
     steps:
@@ -51,10 +56,16 @@ jobs:
         env:
           MODEL: ${{ inputs.model }}
           DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          MAX_ISSUES: ${{ inputs.max-issues }}
+          DEVIN_VERSION: ${{ inputs.devin-version }}
         shell: bash
         run: |
           [ -n "$MODEL" ] || { echo "::error::The model input is empty. Pass a Devin model name (see README)."; exit 1; }
           [ -n "$DEVIN_API_KEY" ] || { echo "::error::The secret DEVIN_API_KEY is empty. Set it to a Devin personal access token (see README)."; exit 1; }
+          # The issues job checks max-issues too, but only after the whole review has run; the
+          # version ends up in an npm command line.
+          [[ "$MAX_ISSUES" =~ ^[0-9]+$ ]] || { echo "::error::max-issues must be a whole number, got '$MAX_ISSUES'"; exit 1; }
+          [[ "$DEVIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::devin-version must look like 3000.17.27, got '$DEVIN_VERSION'"; exit 1; }
           # upload-artifact refuses some characters in a name. The model is turned into the
           # same slug for both artifacts and for the issues job.
           echo "slug=$(printf '%s' "$MODEL" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
@@ -78,6 +89,11 @@ jobs:
           : > "$out"
           [ -f "$config" ] || { echo "No $config"; exit 0; }
           json=$(yq -o=json -I=0 '.' "$config") || { echo "::error file=$config::not valid YAML"; exit 1; }
+          # A blank string would add an empty heading to the prompt, so it counts as not given.
+          if jq -e '(.reviews | type) == "object" and (.reviews.instructions | type) == "string" and (.reviews.instructions | test("^\\s*$"))' <<< "$json" > /dev/null; then
+            json=$(jq -c 'del(.reviews.instructions)' <<< "$json")
+            echo "reviews.instructions is blank, ignored"
+          fi
           # A file with neither key is a misspelt one, so it is an error, not an empty review config.
           jq -e '(type == "object") and (.reviews | type == "object") and (.reviews | has("instructions") or has("path_instructions"))' <<< "$json" > /dev/null \
             || { echo "::error file=$config::needs reviews.instructions or reviews.path_instructions"; exit 1; }
@@ -115,6 +131,29 @@ jobs:
             done <<< "$entries"
           fi
           echo "$read_count path entries read, $matched matched"
+      # The titles are what the model wrote, so a finding reworded by a later run gets another
+      # fingerprint and can be filed twice; telling the model what is already filed lowers that.
+      - name: List the reported issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/devin-review/home/reported.md"
+          umask 077
+          mkdir -p "$(dirname "$out")"
+          : > "$out"
+          # A failed list must stop the step: a prompt without the issues is a review that files them again.
+          # $m is jq's variable, not the shell's.
+          # shellcheck disable=SC2016
+          lines=$(gh api --paginate "repos/$REPO/issues?state=all&labels=devin-review&per_page=100" --jq '
+            .[] | ([(.body // "") | scan("- 場所: \\[(.+?):[0-9]+\\]\\(")] | last) as $m
+            | "- \(.state) \(if $m then $m[0] + ": " else "" end)\(.title | gsub("[\\r\\n]+"; " "))"')
+          [ -n "$lines" ] || { echo "No issue with the label devin-review yet"; exit 0; }
+          # The API lists the newest first; the prompt must not grow with every issue ever filed.
+          lines=$(head -n 300 <<< "$lines")
+          { printf '\nAlready reported (do not report these again, even in other words):\n\n'; printf '%s\n' "$lines"; } > "$out"
+          echo "$(grep -c '' <<< "$lines") reported issues go into the prompt"
       - name: Write the Devin home
         id: home
         env:
@@ -130,10 +169,15 @@ jobs:
             echo "::error::The secret DEVIN_API_KEY must hold a Devin personal access token: letters, digits, - and _ only, with no other character."
             exit 1
           fi
+          # The trimmed key is what lands in files and logs, and it can differ from the registered
+          # secret. After the check, so a refused value is never echoed.
+          echo "::add-mask::$key"
           mkdir -p "$home/.local/share/devin" "$home/.config/devin"
           printf 'windsurf_api_key = "%s"\napi_server_url = "https://server.codeium.com"\ndevin_webapp_host = "app.devin.ai"\ndevin_api_url = "https://api.devin.ai"\n' "$key" > "$home/.local/share/devin/credentials.toml"
           cat > "$home/.config/devin/config.json" <<'EOF'
           {
+            "auto_update": false,
+            "subagents_enabled": false,
             "read_config_from": {
               "claude": false,
               "cursor": false,
@@ -142,10 +186,18 @@ jobs:
               "codex": false,
               "kiro": false,
               "opencode": false,
-              "zed": false
+              "zed": false,
+              "agents_standard": false,
+              "cloud": false
             },
             "permissions": {
-              "deny": ["exec", "edit", "write", "Fetch(https://*)", "Fetch(http://*)", "mcp__*", "Read(/devin-home/**)"]
+              "deny": [
+                "exec", "edit", "write", "Fetch(https://*)", "Fetch(http://*)", "mcp__*", "Read(/devin-home/**)",
+                "web_search", "webfetch", "browser_preview", "read_page_content",
+                "run_subagent", "read_subagent", "add_workspace_directory", "request_scope",
+                "mcp_call_tool", "mcp_list_servers", "mcp_list_tools", "mcp_read_resource",
+                "notebook_edit", "write_to_process", "kill_shell", "skill"
+              ]
             }
           }
           EOF
@@ -161,6 +213,22 @@ jobs:
           if [ -s "$home/instructions.md" ]; then
             { printf '\n## Instructions for this repository\n\n'; cat "$home/instructions.md"; } >> "$home/prompt.md"
           fi
+          if [ -s "$home/reported.md" ]; then
+            cat "$home/reported.md" >> "$home/prompt.md"
+          fi
+      # Devin honours the repository's own .devin/ (its config can set permissions, hooks and MCP
+      # servers, and with workspace trust off a hook or an MCP server runs as the user that can
+      # read the key). The deny rules cannot stop that (measured), so the reviewer is given a copy
+      # of the tracked files without .devin/.
+      - name: Export the repository
+        shell: bash
+        run: |
+          export_dir="$RUNNER_TEMP/devin-review/repo"
+          mkdir -p "$export_dir"
+          git archive HEAD | tar -x -C "$export_dir"
+          # Every .devin, not only the root's: whether Devin reads a nested one is not measured.
+          find "$export_dir" -name .devin -prune -exec rm -rf {} +
+          [ -z "$(find "$export_dir" -name .devin -print -quit)" ] || { echo "::error::a .devin path is still in the export"; exit 1; }
       # Devin's permission rules cannot express "read only the repository": an allow for
       # Read(<repo>/**) does not lift an ask on read (measured), and the read tools are allowed
       # everywhere by default. In a container the only things to read are the repository and the
@@ -178,16 +246,20 @@ jobs:
           umask 077
           mkdir -p "$home/out"
           read -r -d '' inner <<'EOF' || true
-          # npm's default global prefix is not writable by the runner's user id.
-          export npm_config_prefix=/tmp/npm PATH=/tmp/npm/bin:$PATH
+          # Handed back on every way out, so the later steps (running as the runner's user) can
+          # read what root wrote. The exit status stays the one of the command that ended the script.
+          trap 'chown -R "$3:$4" /devin-home' EXIT
           npm install -g "devin@$2" || exit 1
           attempt=1
+          : > /devin-home/out/stderr.log
           while :; do
             rc=0
             timeout -k 30 40m devin --process-model in-process -p --respect-workspace-trust false --model "$1" --prompt-file /devin-home/prompt.md \
-              < /dev/null > /devin-home/out/reply.md 2> /devin-home/out/stderr.log || rc=$?
-            # swe-2-1-max often ends its turn with no reply; any other failure is not retried.
-            if [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/out/stderr.log \
+              < /dev/null > /devin-home/out/reply.md 2> /devin-home/attempt.err || rc=$?
+            { echo "--- attempt $attempt exit $rc"; cat /devin-home/attempt.err; } >> /devin-home/out/stderr.log
+            # swe-2-1-max often ends its turn with no reply; any other failure is not retried,
+            # and a timeout is not either: the next attempt would only run into it again.
+            if [ "$rc" != 124 ] && [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/attempt.err \
               && { [ "$rc" != 0 ] || [ ! -s /devin-home/out/reply.md ]; }; then
               echo "attempt $attempt ended without a response (exit $rc); retrying"
               attempt=$((attempt + 1))
@@ -196,18 +268,22 @@ jobs:
             break
           done
           tail -n 50 /devin-home/out/stderr.log
+          if [ ! -s /devin-home/out/reply.md ]; then
+            echo "::error::Devin ended without a reply after $attempt attempts"
+            [ "$rc" != 0 ] || rc=1
+          fi
           exit "$rc"
           EOF
-          # The runner's own user id, so the files Devin writes stay readable to the later steps.
+          # Root in the container: the runner's uid has no passwd entry in node:22, and a lookup of
+          # the current user can fail without one (not measured on a hosted runner). Root has one.
           docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/devin-review/repo:/repo:ro" \
             -v "$home:/devin-home" \
             -e HOME=/devin-home \
             -e XDG_CONFIG_HOME=/devin-home/.config \
             -e XDG_DATA_HOME=/devin-home/.local/share \
             -w /repo \
-            "$image" bash -c "$inner" bash "$MODEL" "$DEVIN_VERSION"
+            "$image" bash -c "$inner" bash "$MODEL" "$DEVIN_VERSION" "$(id -u)" "$(id -g)"
       - name: Read the findings
         shell: bash
         run: |
@@ -235,7 +311,7 @@ jobs:
               and (.title | type) == "string" and ((.title | gsub("^\\s+|\\s+$"; "")) | length) >= 1 and ((.title | gsub("^\\s+|\\s+$"; "")) | length) <= 200
               and ((.title | gsub("^\\s+|\\s+$"; "")) | test("[\u0000-\u001f\u007f]") | not)
               and (.body | type) == "string" and (.body | length) <= 60000)
-            then map(.title |= gsub("^\\s+|\\s+$"; ""))
+            then map(.title |= gsub("^\\s+|\\s+$"; "") | .line |= floor | .path |= sub("^(/repo/|\\./)"; ""))
             else error("not a findings array") end
           ' <<< "$block" 2> /dev/null); then
             echo "::error::The reply is not the findings JSON the prompt asks for; nothing was filed. The reply:"
@@ -248,6 +324,7 @@ jobs:
             echo "::$token::"
             exit 1
           fi
+          # A path written as /repo/x or ./x is stripped above, so it is checked as the file it names.
           # Only a file the checkout tracks can be linked to from an issue. A pathspec such as
           # a directory or a glob would match files other than the one named, so the output has
           # to be the path itself.
@@ -259,16 +336,14 @@ jobs:
             done < <(jq -c '.[]' <<< "$findings") | jq -sc .
           )
           echo "$kept" > "$result"
-          echo "$(jq length <<< "$findings") findings read, $(( $(jq length <<< "$findings") - $(jq length <<< "$kept") )) dropped, $(jq length <<< "$kept") kept"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: devin-review-findings-${{ steps.inputs.outputs.slug }}
-          path: ${{ runner.temp }}/devin-review/findings.json
-          if-no-files-found: error
-          retention-days: 1
+          summary="$(jq length <<< "$findings") findings read, $(( $(jq length <<< "$findings") - $(jq length <<< "$kept") )) dropped, $(jq length <<< "$kept") kept"
+          echo "$summary"
+          # The log line scrolls away; a dropped finding is a path the model got wrong.
+          echo "devin-review: $summary" >> "$GITHUB_STEP_SUMMARY"
       # The session database and logs are what tuning the prompt needs, and they are gone with
       # the runner otherwise. Artifacts of a public repository can be downloaded by anyone signed
-      # in, so the bundle is checked for the key and dropped if it holds it.
+      # in, so the bundle, and the findings that come from the model's reply, are checked for the
+      # key and dropped if they hold it.
       - name: Collect the logs
         id: collect
         if: always() && steps.home.conclusion != 'skipped'
@@ -291,17 +366,28 @@ jobs:
           # one matches everything. With no usable key the home step wrote no credentials file.
           key=$(printf '%s' "$DEVIN_API_KEY" | tr -d ' \t\r\n')
           [ -n "$key" ] || { echo "No usable key; nothing to look for in the bundle"; exit 0; }
+          # The findings file is absent when the step that writes it failed.
+          findings="$RUNNER_TEMP/devin-review/findings.json"
+          targets=("$bundle")
+          if [ -e "$findings" ]; then targets+=("$findings"); fi
           # 0 is a match and 1 no match; anything else means the search did not run, so it is
-          # treated as a match rather than letting the bundle through unchecked. The pattern goes
+          # treated as a match rather than letting the files through unchecked. The pattern goes
           # through a file so the key stays out of grep's argv.
-          rc=0; grep -rqF -f <(printf '%s\n' "$key") "$bundle" || rc=$?
+          rc=0; grep -rqF -f <(printf '%s\n' "$key") "${targets[@]}" || rc=$?
           if [ "$rc" != 1 ]; then
-            rm -rf "$bundle"
-            echo "::error::The collected logs contain the Devin key, or could not be checked (grep exit $rc); they were deleted, not uploaded."
+            rm -rf "$bundle" "$findings"
+            echo "::error::The collected logs or the findings contain the Devin key, or could not be checked (grep exit $rc); they were deleted, not uploaded."
             exit 1
           fi
       # Only after the collect step finished: a failure before its key check would otherwise
       # upload files nobody checked.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.collect.outcome == 'success'
+        with:
+          name: devin-review-findings-${{ steps.inputs.outputs.slug }}
+          path: ${{ runner.temp }}/devin-review/findings.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.collect.outcome == 'success'
         with:
@@ -314,6 +400,12 @@ jobs:
     needs: review
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Runs for different models file into the same repository; two at once would each miss the
+    # other's fingerprints and file the same finding twice.
+    concurrency:
+      group: devin-review-issues-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     # The Devin key is not passed to this job: it only files what the review job wrote.
     permissions:
       contents: read
@@ -329,6 +421,7 @@ jobs:
           MAX_ISSUES: ${{ inputs.max-issues }}
           MODEL: ${{ inputs.model }}
           REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
@@ -339,13 +432,16 @@ jobs:
           # A failed list is an error, not a missing label: creating a label that exists fails.
           # --search is a fuzzy match, so the limit is raised for repositories with many similar labels.
           labels=$(gh label list -R "$REPO" --search "$label" --limit 1000 --json name --jq '.[].name')
-          if ! grep -qxF "$label" <<< "$labels"; then
+          # GitHub treats label names case-insensitively, so a label named Devin-Review is this one.
+          if ! grep -qixF "$label" <<< "$labels"; then
             # A run for another model can create the label between the list and here; that is fine.
             gh label create "$label" -R "$REPO" --description "Findings from the devin-review workflow" \
-              || gh label list -R "$REPO" --search "$label" --limit 1000 --json name --jq '.[].name' | grep -qxF "$label"
+              || gh label list -R "$REPO" --search "$label" --limit 1000 --json name --jq '.[].name' | grep -qixF "$label"
           fi
           # A failed list must stop the step: with no fingerprints every finding would be filed again.
-          existing=$(gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" --jq '.[].body // "" | scan("<!-- devin-review:fingerprint=([0-9a-f]{16}) -->") | .[0]')
+          # Only the last marker counts: the one the workflow wrote is at the end of the body, and an
+          # earlier one is text somebody put there.
+          existing=$(gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" --jq '.[] | [(.body // "") | scan("<!-- devin-review:fingerprint=([0-9a-f]{16}) -->") | .[0]] | last // empty')
           seen=$existing
           total=$(jq length "$findings")
           filed=0; skipped=0; failed=0; leftover=0; attempted=0
@@ -363,9 +459,10 @@ jobs:
             # A path with a space or # would end the link early.
             url_path=$(jq -rn --arg p "$path" '$p | split("/") | map(@uri) | join("/")')
             {
-              jq -r .body <<< "$finding"
-              printf '\n- 場所: [%s:%s](https://github.com/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->\n' \
-                "$path" "$line" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
+              # A marker in the model's text would be read back as the fingerprint of another finding.
+              jq -r '.body | gsub("<!--"; "&lt;!--")' <<< "$finding"
+              printf '\n- 場所: [%s:%s](%s/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->\n' \
+                "$path" "$line" "$SERVER_URL" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
             } > "$body_file"
             # Without /dev/null gh could read the rest of the findings from the loop's input.
             if gh issue create -R "$REPO" --title "$title" --label "$label" --body-file "$body_file" < /dev/null; then
