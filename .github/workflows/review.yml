@@ -531,9 +531,9 @@ jobs:
             url_path=$(jq -rn --arg p "$path" '$p | split("/") | map(@uri) | join("/")')
             printf -v footer '\n- 場所: [%s:%s](%s/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->' \
               "$path" "$line" "$SERVER_URL" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
-            # The model writes the body, and an @name in it would notify a stranger; code is left
-            # alone so that a fix can be copied from it. A marker in the body
-            # would be read back as the fingerprint of another finding. Both rewrites can lengthen the
+            # The model writes the body, and an @name in it would notify a stranger. Code is not
+            # left out: telling it from prose takes a Markdown parser, and a wrong guess notifies.
+            # A marker in the body would be read back as the fingerprint of another finding. Both rewrites can lengthen the
             # text, so GitHub's limit of 65536 characters is applied after them; the 2 is the line
             # breaks jq puts around the footer.
             # $footer and $room are jq's variables, not the shell's.
@@ -542,7 +542,8 @@ jobs:
               "\n(以下省略)" as $cut
               | (65536 - ($footer | length) - 2) as $room
               | .body
-              | gsub("(?<code>```[\\s\\S]*?```|`[^`\\n]+`)|(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_-])"; .code // ("@" + ([8203] | implode)))
+              | gsub("&#0*64;|&#[xX]0*40;|&commat;"; "@")
+              | gsub("(?<![A-Za-z0-9])@(?=[A-Za-z0-9])"; "@" + ([8203] | implode))
               | gsub("<!--"; "&lt;!--")
               | if length > $room then .[:$room - ($cut | length)] + $cut else . end
               | . + "\n" + $footer
