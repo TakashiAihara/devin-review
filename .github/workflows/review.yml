@@ -147,7 +147,7 @@ jobs:
           # $m is jq's variable, not the shell's.
           # shellcheck disable=SC2016
           lines=$(gh api --paginate "repos/$REPO/issues?state=all&labels=devin-review&per_page=100" --jq '
-            .[] | ([(.body // "") | scan("- 場所: \\[(.+?):[0-9]+\\]\\(")] | last) as $m
+            .[] | select(has("pull_request") | not) | ([(.body // "") | scan("- 場所: \\[(.+?):[0-9]+\\]\\(")] | last) as $m
             | "- \(.state) \(if $m then $m[0] + ": " else "" end)\(.title | gsub("[\\r\\n]+"; " "))"')
           [ -n "$lines" ] || { echo "No issue with the label devin-review yet"; exit 0; }
           # The API lists the newest first; the prompt must not grow with every issue ever filed.
@@ -264,7 +264,7 @@ jobs:
             { echo "--- attempt $attempt exit $rc"; cat /devin-home/attempt.err; } >> /devin-home/out/stderr.log
             # swe-2-1-max often ends its turn with no reply; any other failure is not retried,
             # and a timeout is not either: the next attempt would only run into it again.
-            if [ "$rc" != 124 ] && [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/attempt.err \
+            if [ "$rc" != 124 ] && [ "$rc" != 137 ] && [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/attempt.err \
               && { [ "$rc" != 0 ] || [ ! -s /devin-home/out/reply.md ]; }; then
               echo "attempt $attempt ended without a response (exit $rc); retrying"
               attempt=$((attempt + 1))
@@ -273,17 +273,23 @@ jobs:
             break
           done
           tail -n 50 /devin-home/out/stderr.log
+          [ "$rc" = 0 ] && [ -s /devin-home/out/reply.md ] && exit 0
+          case "$rc" in
+            124) echo "::error::Devin timed out after 40 minutes"; exit 124 ;;
+            # timeout's KILL and an out-of-memory kill end the same way.
+            137) echo "::error::Devin was killed: it ignored the 40 minute timeout or ran out of memory"; exit 137 ;;
+          esac
           # A refused key ends -p with exit 0 or 1 depending on where it is caught (measured on
           # 3000.17.27: "Authentication failed: ..." for a revoked token, "Model list unavailable"
-          # for a key the server does not know), so it is named here instead of surfacing as an
-          # empty reply or a JSON error.
+          # for a key the server does not know), so a failed run names it here.
           if grep -qE 'Authentication failed|Model list unavailable' /devin-home/attempt.err; then
             echo "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token"
-            [ "$rc" != 0 ] || rc=1
           elif [ ! -s /devin-home/out/reply.md ]; then
             echo "::error::Devin ended without a reply after $attempt attempts"
-            [ "$rc" != 0 ] || rc=1
+          else
+            echo "::error::Devin failed with exit code $rc"
           fi
+          [ "$rc" != 0 ] || rc=1
           exit "$rc"
           EOF
           # Root in the container: the runner's uid has no passwd entry in node:22, and a lookup of
@@ -296,6 +302,59 @@ jobs:
             -e XDG_DATA_HOME=/devin-home/.local/share \
             -w /repo \
             "$image" bash -c "$inner" bash "$MODEL" "$DEVIN_VERSION" "$(id -u)" "$(id -g)"
+      # A reply of [] from a run that read nothing would look like a repository with no problem.
+      - name: Count the files read
+        shell: bash
+        run: |
+          # -I: the working directory is the checkout, and a json.py in it would be imported.
+          python3 -I - <<'EOF'
+          import json, os, pathlib, posixpath, sqlite3, subprocess, sys
+
+          def fail(message):
+              print("::error::" + message)
+              sys.exit(1)
+
+          # Nothing from the database is printed, errors included: it holds what the model wrote and read.
+          db = pathlib.Path(os.environ["RUNNER_TEMP"], "devin-review/home/.local/share/devin/cli/sessions.db")
+          if not db.is_file():
+              fail("Devin's session database does not exist; nothing is filed")
+          try:
+              con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+              if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'message_nodes'").fetchone():
+                  fail("Devin's session database has no message_nodes table; nothing is filed")
+              # Each attempt is a session of its own, and the reply is the last one's.
+              rows = con.execute("SELECT chat_message FROM message_nodes WHERE session_id = (SELECT session_id FROM message_nodes ORDER BY row_id DESC LIMIT 1)")
+              messages = [message for message in (json.loads(text) for (text,) in rows) if isinstance(message, dict)]
+          except (sqlite3.Error, ValueError, TypeError):
+              fail("Devin's session database could not be read; nothing is filed")
+
+          calls, answered = [], set()
+          for message in messages:
+              for call in message.get("tool_calls") or []:
+                  if call.get("name") != "read":
+                      continue
+                  # The model writes the arguments, so a malformed one does not fail the run.
+                  try:
+                      arguments = call["arguments"]
+                      if isinstance(arguments, str):
+                          arguments = json.loads(arguments)
+                      calls.append((call["id"], posixpath.normpath(posixpath.join("/repo", arguments["file_path"]))))
+                  except (ValueError, TypeError, KeyError):
+                      pass
+              content = message.get("content")
+              if message.get("role") == "tool" and isinstance(content, str) and content.startswith("<file-view "):
+                  answered.add(message.get("tool_call_id"))
+          listed = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
+          tracked = {"/repo/" + os.fsdecode(name) for name in listed.split(b"\0") if name}
+          count = len({path for call_id, path in calls if call_id in answered} & tracked)
+
+          line = f"devin-review: Devin read {count} of {len(tracked)} tracked files"
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(line + "\n")
+          if count == 0:
+              fail("Devin read no file of the repository; nothing is filed")
+          EOF
       - name: Read the findings
         shell: bash
         run: |
@@ -453,7 +512,7 @@ jobs:
           # A failed list must stop the step: with no fingerprints every finding would be filed again.
           # Only the last marker counts: the one the workflow wrote is at the end of the body, and an
           # earlier one is text somebody put there.
-          existing=$(gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" --jq '.[] | [(.body // "") | scan("<!-- devin-review:fingerprint=([0-9a-f]{16}) -->") | .[0]] | last // empty')
+          existing=$(gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" --jq '.[] | select(has("pull_request") | not) | [(.body // "") | scan("<!-- devin-review:fingerprint=([0-9a-f]{16}) -->") | .[0]] | last // empty')
           seen=$existing
           total=$(jq length "$findings")
           filed=0; skipped=0; failed=0; leftover=0; attempted=0
@@ -470,12 +529,24 @@ jobs:
             attempted=$((attempted + 1))
             # A path with a space or # would end the link early.
             url_path=$(jq -rn --arg p "$path" '$p | split("/") | map(@uri) | join("/")')
-            {
-              # A marker in the model's text would be read back as the fingerprint of another finding.
-              jq -r '.body | gsub("<!--"; "&lt;!--")' <<< "$finding"
-              printf '\n- 場所: [%s:%s](%s/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->\n' \
-                "$path" "$line" "$SERVER_URL" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
-            } > "$body_file"
+            printf -v footer '\n- 場所: [%s:%s](%s/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->' \
+              "$path" "$line" "$SERVER_URL" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
+            # The model writes the body, and an @name in it would notify a stranger; code is left
+            # alone so that a fix can be copied from it. A marker in the body
+            # would be read back as the fingerprint of another finding. Both rewrites can lengthen the
+            # text, so GitHub's limit of 65536 characters is applied after them; the 2 is the line
+            # breaks jq puts around the footer.
+            # $footer and $room are jq's variables, not the shell's.
+            # shellcheck disable=SC2016
+            jq -r --arg footer "$footer" '
+              "\n(以下省略)" as $cut
+              | (65536 - ($footer | length) - 2) as $room
+              | .body
+              | gsub("(?<code>```[\\s\\S]*?```|`[^`\\n]+`)|(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_-])"; .code // ("@" + ([8203] | implode)))
+              | gsub("<!--"; "&lt;!--")
+              | if length > $room then .[:$room - ($cut | length)] + $cut else . end
+              | . + "\n" + $footer
+            ' <<< "$finding" > "$body_file"
             # Without /dev/null gh could read the rest of the findings from the loop's input.
             if gh issue create -R "$REPO" --title "$title" --label "$label" --body-file "$body_file" < /dev/null; then
               filed=$((filed + 1))

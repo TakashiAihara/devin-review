@@ -11,6 +11,9 @@ A reusable GitHub Actions workflow that has the Devin CLI read a whole repositor
 - A run files at most `max-issues` issues, the `high` ones first. Findings over the limit are not kept anywhere: the next run reviews again and may report them again.
 - The workflow never closes an issue. A closed issue keeps its fingerprint, so the same path and title are not filed again; to have a finding reported anew, remove the `devin-review` label from the issue (the next run's prompt also lists every labelled issue as already reported, so removing only the marker is not enough).
 - The run's summary says how many findings there were, how many were filed, skipped as already filed, and left over because of the limit.
+- The summary also says how many of the tracked files Devin read, from its session database (the last attempt's session); if it read none, the run fails and files nothing. The count depends on how the default `devin-version` records a read, so check it after changing that input.
+- An `@name` in a finding's body gets a zero-width space after the `@`, so that it does not notify that person. Code spans, fenced code and an `@` inside a word (`name@version`) are left as they are.
+- A body that would exceed GitHub's 65536 characters has the model's text cut and ends with `(以下省略)`; the lines the workflow adds are kept.
 - Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). If the bundle contains the Devin key, or cannot be checked, it is deleted and the job fails.
 - The findings themselves are kept for 7 days as `devin-review-findings-<model>`, for the job that files the issues. They are checked for the Devin key like the logs, and not uploaded if they hold it.
 
@@ -37,7 +40,7 @@ jobs:
       issues: write
     uses: TakashiAihara/devin-review/.github/workflows/review.yml@main
     with:
-      model: swe-2-1-max
+      model: swe-2-flash-max
     secrets:
       DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
 ```
@@ -101,5 +104,5 @@ Runs of one repository and one model run one at a time. Up to 100 more wait for 
 ## Limits
 
 - Free models appear to share one account-wide rate limit with your own Devin sessions (observed once): a review run can use up the limit your interactive sessions draw on, and the other way round.
-- `swe-2-1-max` sometimes ends its turn with an empty reply. The run retries it, up to 3 attempts in total; any other failure fails the run at once, and so does a timeout. Each attempt is limited to 40 minutes. The stderr of every attempt is kept in `out/stderr.log` of the logs artifact, each under a line `--- attempt <n> exit <code>`. A run that ends without a reply fails with `Devin ended without a reply after <n> attempts`.
+- `swe-2-1-max` sometimes ends its turn with an empty reply. The run retries it, up to 3 attempts in total; any other failure fails the run at once, and so does a timeout. Each attempt is limited to 40 minutes. The stderr of every attempt is kept in `out/stderr.log` of the logs artifact, each under a line `--- attempt <n> exit <code>`. A run that ends without a reply fails with `Devin ended without a reply after <n> attempts`, and one that timed out says so. A non-empty reply with exit 0 is used whatever stderr says.
 - One review can take 20-40 minutes.

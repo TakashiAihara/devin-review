@@ -234,4 +234,56 @@ create_rc=
 run_step '[]'
 check "no findings: exits 0 and files nothing" '[ "$rc" = 0 ] && [ "$creates" = 0 ] && grep -q "0 findings, 0 filed" "$work/summary.md"'
 
+issues='[{"number": 1, "state": "open", "body": "<!-- devin-review:fingerprint=5e22588d5106a694 -->", "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/1"}}]'
+run_step "$(list "$A")"
+check "a fingerprint only in a pull request: the finding is filed" '[ "$rc" = 0 ] && [ "$creates" = 1 ]'
+issues='[]'
+
+# U+200B, written as bytes so no invisible character is in this file.
+z=$(printf '\342\200\213')
+run_step "$(list "$(finding src/a.txt 3 high "Title A" 'ask @alice @Bob @_c @-d @9 @@eve, (@h) mail me@example.com, a/b@v4, `@f` @g `x`, あ@い, @ g, end @')")"
+check "@name in the body: a zero-width space follows the @; code spans, an @ inside a word and other @ are left" \
+  '[ "$(head -n 1 "$FAKE/body.1")" = "ask @${z}alice @${z}Bob @${z}_c @${z}-d @${z}9 @@${z}eve, (@${z}h) mail me@example.com, a/b@v4, \`@f\` @${z}g \`x\`, あ@い, @ g, end @" ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" $'```ts\nimport "@types/node"\n@dec\n```\n@alice\n```\n@open')")"
+check "@name in a fenced block: left as it is; after it and after an unclosed fence it is not a mention" \
+  '[ "$(head -n 7 "$FAKE/body.1" | tr "\n" "|")" = "\`\`\`ts|import \"@types/node\"|@dec|\`\`\`|@${z}alice|\`\`\`|@${z}open|" ]'
+check "@ in the body: the fingerprint is that of the path and title" 'grep -qxF "<!-- devin-review:fingerprint=5e22588d5106a694 -->" "$FAKE/body.1"'
+
+run_step "$(list "$(finding src/@scope.txt 3 high "Title @x" "Body")")"
+check "@ outside the body: the title and the footer's path are left as they are" \
+  '[ "$(title_n 1)" = "Title @x" ] && grep -qF -- "- 場所: [src/@scope.txt:3](" "$FAKE/body.1" && ! grep -qF "$z" "$FAKE/body.1"'
+
+# The footer of finding A, and the line break before it and after it, are 198 characters.
+# Not jq -Rs: it counts a character that straddles two of its read buffers more than once.
+chars() { python3 -I -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$FAKE/body.1"; }
+footer_a() {
+  printf '%s\n' \
+    '' \
+    '- 場所: [src/a.txt:3](https://github.com/o/r/blob/abc123/src/a.txt#L3)' \
+    '- 重要度: high' \
+    '- モデル: swe-2-1-max' \
+    '- 実行: https://github.com/o/r/actions/runs/9' \
+    '' \
+    '<!-- devin-review:fingerprint=5e22588d5106a694 -->'
+}
+# repeat <text> <times>
+repeat() { jq -nr --arg t "$1" --argjson n "$2" '$t * $n'; }
+# cut_ok: the body was cut to the limit, says so on its own line, and ends with the whole footer.
+cut_ok() {
+  { echo '(以下省略)'; footer_a; } > "$work/expected.tail"
+  [ "$rc" = 0 ] && [ "$(chars)" = 65536 ] && tail -n 8 "$FAKE/body.1" | cmp -s - "$work/expected.tail"
+}
+
+run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat x 65338)")")"
+check "a final body of exactly 65536 characters: not cut" \
+  '[ "$rc" = 0 ] && [ "$(chars)" = 65536 ] && ! grep -qF "(以下省略)" "$FAKE/body.1" && [ "$(head -n 1 "$FAKE/body.1" | tr -d "\n" | wc -c)" = 65338 ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat x 65339)")")"
+check "a final body one character over: cut to 65536 with the footer intact" 'cut_ok'
+
+run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat "@a " 20000)x")")"
+check "60001 characters of @a: cut to 65536 with the footer intact" 'cut_ok'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat '<!--' 15000)")")"
+check "60000 characters of <!--: cut to 65536 with the footer intact, no marker from the model" \
+  'cut_ok && [ "$(grep -o "<!--" "$FAKE/body.1" | wc -l)" = 1 ]'
+
 finish

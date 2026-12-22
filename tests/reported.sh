@@ -56,6 +56,13 @@ check "issues open and closed: every page of all states with the label is asked 
   'grep -qF "api${tab}--paginate${tab}repos/o/r/issues?state=all&labels=devin-review&per_page=100${tab}--jq${tab}" "$FAKE/calls"'
 check "issues open and closed: the file is readable by its owner only" '[ -n "$(find "$out" -perm 600)" ]'
 
+run_step '[
+  {"number": 2, "state": "open", "title": "A pull request", "body": null, "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/2"}},
+  {"number": 1, "state": "open", "title": "An issue", "body": null}
+]'
+printf '%s\n' '' "$head" '' '- open An issue' > "$work/expected.md"
+check "a pull request with the label: it is not listed as reported" '[ "$rc" = 0 ] && cmp -s "$out" "$work/expected.md"'
+
 run_step '[]'
 check "no issues: exits 0 and the file is empty, so the prompt gets no section" '[ "$rc" = 0 ] && [ -f "$out" ] && [ ! -s "$out" ]'
 

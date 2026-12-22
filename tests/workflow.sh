@@ -24,7 +24,7 @@ check "File the issues: gets the server URL of the running instance through env"
 
 names=$(y '.jobs.review.steps[].name | select(. != null)' | tr '\n' ',')
 check "review job: the repository is exported before Devin runs and the issues are listed before the home is written" \
-  '[ "$names" = "Check the inputs,Write the review instructions,List the reported issues,Write the Devin home,Export the repository,Run Devin,Read the findings,Collect the logs," ]'
+  '[ "$names" = "Check the inputs,Write the review instructions,List the reported issues,Write the Devin home,Export the repository,Run Devin,Count the files read,Read the findings,Collect the logs," ]'
 
 check "dependabot: updates GitHub Actions" '[ "$(yq ".updates[].\"package-ecosystem\"" "$root/.github/dependabot.yml")" = github-actions ]'
 check "test.yml: the actionlint archive is checked against a checksum written in the workflow" \
