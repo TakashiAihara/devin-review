@@ -1,0 +1,25 @@
+name: self-review
+
+# Runs the reusable workflow on this repository by hand, to check a change to it on a hosted
+# runner. No schedule: each run draws on the account's rate limit and files public issues.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Devin model name
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/review.yml
+    with:
+      model: ${{ inputs.model }}
+    secrets:
+      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
