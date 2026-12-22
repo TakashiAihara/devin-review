@@ -264,7 +264,7 @@ jobs:
             { echo "--- attempt $attempt exit $rc"; cat /devin-home/attempt.err; } >> /devin-home/out/stderr.log
             # swe-2-1-max often ends its turn with no reply; any other failure is not retried,
             # and a timeout is not either: the next attempt would only run into it again.
-            if [ "$rc" != 124 ] && [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/attempt.err \
+            if [ "$rc" != 124 ] && [ "$rc" != 137 ] && [ "$attempt" -lt 3 ] && grep -qF 'The model ended its turn without a response' /devin-home/attempt.err \
               && { [ "$rc" != 0 ] || [ ! -s /devin-home/out/reply.md ]; }; then
               echo "attempt $attempt ended without a response (exit $rc); retrying"
               attempt=$((attempt + 1))
@@ -274,10 +274,11 @@ jobs:
           done
           tail -n 50 /devin-home/out/stderr.log
           [ "$rc" = 0 ] && [ -s /devin-home/out/reply.md ] && exit 0
-          if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-            echo "::error::Devin timed out after 40 minutes (exit $rc)"
-            exit "$rc"
-          fi
+          case "$rc" in
+            124) echo "::error::Devin timed out after 40 minutes"; exit 124 ;;
+            # timeout's KILL and an out-of-memory kill end the same way.
+            137) echo "::error::Devin was killed: it ignored the 40 minute timeout or ran out of memory"; exit 137 ;;
+          esac
           # A refused key ends -p with exit 0 or 1 depending on where it is caught (measured on
           # 3000.17.27: "Authentication failed: ..." for a revoked token, "Model list unavailable"
           # for a key the server does not know), so a failed run names it here.
@@ -285,6 +286,8 @@ jobs:
             echo "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token"
           elif [ ! -s /devin-home/out/reply.md ]; then
             echo "::error::Devin ended without a reply after $attempt attempts"
+          else
+            echo "::error::Devin failed with exit code $rc"
           fi
           [ "$rc" != 0 ] || rc=1
           exit "$rc"
@@ -319,29 +322,30 @@ jobs:
               con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
               if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'message_nodes'").fetchone():
                   fail("Devin's session database has no message_nodes table; nothing is filed")
-              messages = [json.loads(text) for (text,) in con.execute("SELECT chat_message FROM message_nodes")]
+              # Each attempt is a session of its own, and the reply is the last one's.
+              rows = con.execute("SELECT chat_message FROM message_nodes WHERE session_id = (SELECT session_id FROM message_nodes ORDER BY row_id DESC LIMIT 1)")
+              messages = [message for message in (json.loads(text) for (text,) in rows) if isinstance(message, dict)]
           except (sqlite3.Error, ValueError, TypeError):
               fail("Devin's session database could not be read; nothing is filed")
 
           calls, answered = [], set()
           for message in messages:
               for call in message.get("tool_calls") or []:
-                  if call["name"] != "read":
+                  if call.get("name") != "read":
                       continue
                   # The model writes the arguments, so a malformed one does not fail the run.
                   try:
                       arguments = call["arguments"]
                       if isinstance(arguments, str):
                           arguments = json.loads(arguments)
-                      calls.append((call["id"], posixpath.normpath(arguments["file_path"])))
+                      calls.append((call["id"], posixpath.normpath(posixpath.join("/repo", arguments["file_path"]))))
                   except (ValueError, TypeError, KeyError):
                       pass
               content = message.get("content")
-              if message.get("role") == "tool" and isinstance(content, str) and not content.startswith("Read access to '"):
+              if message.get("role") == "tool" and isinstance(content, str) and content.startswith("<file-view "):
                   answered.add(message.get("tool_call_id"))
           listed = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
           tracked = {"/repo/" + os.fsdecode(name) for name in listed.split(b"\0") if name}
-          # Only a tracked file counts: a read of a missing file is answered too, with an error.
           count = len({path for call_id, path in calls if call_id in answered} & tracked)
 
           line = f"devin-review: Devin read {count} of {len(tracked)} tracked files"
@@ -527,7 +531,8 @@ jobs:
             url_path=$(jq -rn --arg p "$path" '$p | split("/") | map(@uri) | join("/")')
             printf -v footer '\n- 場所: [%s:%s](%s/%s/blob/%s/%s#L%s)\n- 重要度: %s\n- モデル: %s\n- 実行: %s\n\n<!-- devin-review:fingerprint=%s -->' \
               "$path" "$line" "$SERVER_URL" "$REPO" "$SHA" "$url_path" "$line" "$severity" "$MODEL" "$RUN_URL" "$fp"
-            # The model writes the body, and an @name in it would notify a stranger. A marker in it
+            # The model writes the body, and an @name in it would notify a stranger; code is left
+            # alone so that a fix can be copied from it. A marker in the body
             # would be read back as the fingerprint of another finding. Both rewrites can lengthen the
             # text, so GitHub's limit of 65536 characters is applied after them; the 2 is the line
             # breaks jq puts around the footer.
@@ -537,7 +542,7 @@ jobs:
               "\n(以下省略)" as $cut
               | (65536 - ($footer | length) - 2) as $room
               | .body
-              | gsub("@(?=[A-Za-z0-9_-])"; "@" + ([8203] | implode))
+              | gsub("(?<code>```[\\s\\S]*?```|`[^`\\n]+`)|(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_-])"; .code // ("@" + ([8203] | implode)))
               | gsub("<!--"; "&lt;!--")
               | if length > $room then .[:$room - ($cut | length)] + $cut else . end
               | . + "\n" + $footer

@@ -11,8 +11,8 @@ A reusable GitHub Actions workflow that has the Devin CLI read a whole repositor
 - A run files at most `max-issues` issues, the `high` ones first. Findings over the limit are not kept anywhere: the next run reviews again and may report them again.
 - The workflow never closes an issue. A closed issue keeps its fingerprint, so the same path and title are not filed again; to have a finding reported anew, remove the `devin-review` label from the issue (the next run's prompt also lists every labelled issue as already reported, so removing only the marker is not enough).
 - The run's summary says how many findings there were, how many were filed, skipped as already filed, and left over because of the limit.
-- The summary also says how many of the tracked files Devin read, from its session database; if it read none, the run fails and files nothing.
-- An `@` followed by an ASCII letter, a digit, `_` or `-` in a finding's body gets a zero-width space after it, so the issue mentions nobody.
+- The summary also says how many of the tracked files Devin read, from its session database (the last attempt's session); if it read none, the run fails and files nothing. The count depends on how the default `devin-version` records a read, so check it after changing that input.
+- An `@name` in a finding's body gets a zero-width space after the `@`, so that it does not notify that person. Code spans, fenced code and an `@` inside a word (`name@version`) are left as they are.
 - A body that would exceed GitHub's 65536 characters has the model's text cut and ends with `(以下省略)`; the lines the workflow adds are kept.
 - Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). If the bundle contains the Devin key, or cannot be checked, it is deleted and the job fails.
 - The findings themselves are kept for 7 days as `devin-review-findings-<model>`, for the job that files the issues. They are checked for the Devin key like the logs, and not uploaded if they hold it.

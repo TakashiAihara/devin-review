@@ -206,20 +206,22 @@ echo 'raise SystemExit(9)' > "$repo/json.py"
 # call <id> <tool> <arguments as JSON>; result <id> <content>: one chat_message row each.
 call() { jq -nc --arg id "$1" --arg n "$2" --argjson a "$3" '{role: "assistant", content: "", tool_calls: [{id: $id, name: $n, arguments: $a, index: 0, kind: "function"}]}'; }
 result() { jq -nc --arg id "$1" --arg c "$2" '{role: "tool", tool_call_id: $id, content: $c}'; }
+view='<file-view path="/repo/x">text'
 read_of() { call "$1" read "{\"file_path\": \"$2\"}"; }
 
 # new_db [rows...]: the database with one message_nodes row per argument. With wal=1 the table and
 # the rows stay in the -wal file, as when the writer did not checkpoint.
 new_db() {
   rm -rf "$work/rt"; mkdir -p "$(dirname "$db")"
-  WAL=${wal:-} python3 -I -c '
+  WAL=${wal:-} EARLIER=${earlier:-0} python3 -I -c '
 import os, sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
 if os.environ["WAL"]:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA wal_autocheckpoint=0")
-con.execute("CREATE TABLE message_nodes (chat_message TEXT)")
-con.executemany("INSERT INTO message_nodes VALUES (?)", [(r,) for r in sys.argv[2:]])
+con.execute("CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, chat_message TEXT)")
+earlier = int(os.environ["EARLIER"])
+con.executemany("INSERT INTO message_nodes (session_id, chat_message) VALUES (?, ?)", [("first" if i < earlier else "last", r) for i, r in enumerate(sys.argv[2:])])
 con.commit()
 if os.environ["WAL"]:
     os._exit(0)
@@ -241,31 +243,39 @@ refused() { [ "$rc" = 1 ] && [ "$(grep '::error::' "$work/step.out")" = "::error
 two_calls=$(jq -nc '{role: "assistant", tool_calls: [
   {id: "t1", name: "read", arguments: {file_path: "/repo/a.txt"}},
   {id: "t2", name: "read", arguments: "{\"file_path\": \"/repo/b.txt\"}"}]}')
-new_db "$two_calls" "$two_calls" "$(result t1 text)" "$(result t1 text)" "$(result t2 text)" \
-  "$(read_of again /repo/a.txt)" "$(result again text)" \
-  "$(read_of dot /repo/./a.txt)" "$(result dot text)" \
+new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "$(result t2 "$view")" \
+  "$(read_of again /repo/a.txt)" "$(result again "$view")" \
+  "$(read_of dot /repo/./a.txt)" "$(result dot "$view")" \
   "$(read_of denied /repo/c.txt)" "$(result denied "Read access to '/repo/c.txt' was denied")" \
   "$(read_of missing /repo/none.txt)" "$(result missing "File not found")" \
-  "$(read_of outside /private/note.txt)" "$(result outside text)" \
-  "$(read_of climbing /repo/../private/other.txt)" "$(result climbing text)" \
+  "$(read_of outside /private/note.txt)" "$(result outside "$view")" \
+  "$(read_of climbing /repo/../private/other.txt)" "$(result climbing "$view")" \
   "$(read_of unanswered /repo/d.txt)" \
-  "$(call found find_file_by_name '{"file_path": "/repo/d.txt"}')" "$(result found text)" \
-  "$(call broken read '"{"')" "$(result broken text)" \
-  "$(call nopath read '{}')" "$(result nopath text)" \
-  "$(read_of last /repo/e.txt)" "$(result last text)" \
+  "$(call found find_file_by_name '{"file_path": "/repo/d.txt"}')" "$(result found "$view")" \
+  "$(call broken read '"{"')" "$(result broken "$view")" \
+  "$(call nopath read '{}')" "$(result nopath "$view")" \
+  "$(read_of failed /repo/d.txt)" "$(result failed "File not found")" \
+  "$(read_of last /repo/./e.txt)" "$(result last "$view")" \
   '{"role": "user", "content": "hello", "tool_calls": null}' \
   '{"role": "user", "tool_call_id": "unanswered", "content": "text"}' \
   '{"role": "tool", "tool_call_id": "unanswered", "content": null}' \
-  "$(call nullpath read '{"file_path": null}')" "$(result nullpath text)"
+  "$(call nullpath read '{"file_path": null}')" "$(result nullpath "$view")"
 count
 check "files read: distinct answered reads of tracked files are counted, a, b and e" 'counted 3'
 
-wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 text)" "$(read_of w2 /repo/b.txt)" "$(result w2 text)"
+wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")"
 check "a database whose rows are only in the -wal file: the fixture is one" '[ -s "$db-wal" ] && ! grep -qaF "message_nodes" "$db"'
 count
 check "a database whose rows are only in the -wal file: they are counted" 'counted 2'
 
+new_db "$(read_of r c.txt)" "$(result r "$view")" null '{"role": "assistant", "tool_calls": [{"id": "x"}]}'
+count
+check "a relative path, a null row and a call without a name: the path is taken from /repo, the others are skipped" 'counted 1'
+
 nothing="Devin read no file of the repository; nothing is filed"
+earlier=2 new_db "$(read_of r /repo/a.txt)" "$(result r "$view")" '{"role": "assistant", "content": "[]"}'
+count
+check "files read only in an earlier attempt: fails, saying no file was read" 'refused "$nothing"'
 new_db "$(read_of denied /repo/c.txt)" "$(result denied "Read access to '/repo/c.txt' was denied")"
 count
 check "only a denied read: fails, saying no file was read" 'refused "$nothing"'
@@ -293,7 +303,7 @@ new_db 'SECRET-TEXT not JSON'
 count
 check "a row that is not JSON: fails with its own message and prints nothing of it" 'refused "$unreadable" && ! grep -q "SECRET-TEXT\|Traceback" "$work/step.out"'
 new_db
-python3 -I -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO message_nodes VALUES (NULL)"); c.commit()' "$db"
+python3 -I -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO message_nodes (session_id, chat_message) VALUES (\"last\", NULL)"); c.commit()' "$db"
 count
 check "a NULL row: fails as an unreadable database" 'refused "$unreadable"'
 

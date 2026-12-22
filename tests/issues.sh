@@ -241,9 +241,12 @@ issues='[]'
 
 # U+200B, written as bytes so no invisible character is in this file.
 z=$(printf '\342\200\213')
-run_step "$(list "$(finding src/a.txt 3 high "Title A" 'ask @alice @Bob @_c @-d @9 @@eve, mail me@example.com, `@f`, あ@い, @ g, end @')")"
-check "@ before a letter, digit, _ or - in the body: a zero-width space follows it, other @ are left" \
-  '[ "$(head -n 1 "$FAKE/body.1")" = "ask @${z}alice @${z}Bob @${z}_c @${z}-d @${z}9 @@${z}eve, mail me@${z}example.com, \`@${z}f\`, あ@い, @ g, end @" ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" 'ask @alice @Bob @_c @-d @9 @@eve, (@h) mail me@example.com, a/b@v4, `@f` @g `x`, あ@い, @ g, end @')")"
+check "@name in the body: a zero-width space follows the @; code spans, an @ inside a word and other @ are left" \
+  '[ "$(head -n 1 "$FAKE/body.1")" = "ask @${z}alice @${z}Bob @${z}_c @${z}-d @${z}9 @@${z}eve, (@${z}h) mail me@example.com, a/b@v4, \`@f\` @${z}g \`x\`, あ@い, @ g, end @" ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" $'```ts\nimport "@types/node"\n@dec\n```\n@alice\n```\n@open')")"
+check "@name in a fenced block: left as it is; after it and after an unclosed fence it is not a mention" \
+  '[ "$(head -n 7 "$FAKE/body.1" | tr "\n" "|")" = "\`\`\`ts|import \"@types/node\"|@dec|\`\`\`|@${z}alice|\`\`\`|@${z}open|" ]'
 check "@ in the body: the fingerprint is that of the path and title" 'grep -qxF "<!-- devin-review:fingerprint=5e22588d5106a694 -->" "$FAKE/body.1"'
 
 run_step "$(list "$(finding src/@scope.txt 3 high "Title @x" "Body")")"
@@ -251,7 +254,8 @@ check "@ outside the body: the title and the footer's path are left as they are"
   '[ "$(title_n 1)" = "Title @x" ] && grep -qF -- "- 場所: [src/@scope.txt:3](" "$FAKE/body.1" && ! grep -qF "$z" "$FAKE/body.1"'
 
 # The footer of finding A, and the line break before it and after it, are 198 characters.
-chars() { jq -Rs length "$FAKE/body.1"; }
+# Not jq -Rs: it counts a character that straddles two of its read buffers more than once.
+chars() { python3 -I -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$FAKE/body.1"; }
 footer_a() {
   printf '%s\n' \
     '' \
@@ -276,8 +280,8 @@ check "a final body of exactly 65536 characters: not cut" \
 run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat x 65339)")")"
 check "a final body one character over: cut to 65536 with the footer intact" 'cut_ok'
 
-run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat @a 30000)")")"
-check "60000 characters of @a: cut to 65536 with the footer intact" 'cut_ok'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat "@a " 20000)x")")"
+check "60001 characters of @a: cut to 65536 with the footer intact" 'cut_ok'
 run_step "$(list "$(finding src/a.txt 3 high "Title A" "$(repeat '<!--' 15000)")")"
 check "60000 characters of <!--: cut to 65536 with the footer intact, no marker from the model" \
   'cut_ok && [ "$(grep -o "<!--" "$FAKE/body.1" | wc -l)" = 1 ]'
