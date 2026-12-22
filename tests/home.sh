@@ -14,7 +14,7 @@ run_home() {
   [ -z "${2:-}" ] || printf '%s' "$2" > "$home/instructions.md"
   [ -z "${3:-}" ] || printf '%s' "$3" > "$home/reported.md"
   rc=0
-  RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" REPO_OWNER=some-owner bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 # Spaces, a tab and a CR sit inside the key too: every whitespace character goes.
@@ -42,7 +42,8 @@ check "config.json: auto updates and subagents are off" 'jq -e ".auto_update == 
 check "config.json: it has no other top-level key" 'jq -e "keys == [\"auto_update\", \"permissions\", \"read_config_from\", \"subagents_enabled\"]" "$cfg" > /dev/null'
 
 check "prompt.md: starts with the review prompt" '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try." ]'
-check "prompt.md: with no instructions it ends with the prompt" '[ "$(tail -n 1 "$home/prompt.md")" = "Reply with [] when you find nothing." ]'
+check "prompt.md: with no instructions it ends with the prompt and whose repository it is" \
+  '[ "$(tail -n 3 "$home/prompt.md")" = "$(printf "%s\n" "Reply with [] when you find nothing." "" "The repository belongs to some-owner. Its own reusable workflows and actions (uses: some-owner/...) are referenced by @main on purpose; do not report that they are not pinned to a commit.")" ]'
 check "prompt.md: with no instructions there is no instructions heading" '! grep -q "^## Instructions for this repository" "$home/prompt.md"'
 
 run_home 'sk-abcd' $'Be strict.\n'

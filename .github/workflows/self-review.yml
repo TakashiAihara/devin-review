@@ -1,14 +1,16 @@
 name: self-review
 
-# Runs the reusable workflow on this repository by hand, to check a change to it on a hosted
-# runner. No schedule: each run draws on the account's rate limit and files public issues.
+# Runs the reusable workflow on this repository, weekly and by hand. The review job skips a run
+# started on another branch, so a change to it can be tried here only after it is merged.
 on:
+  schedule:
+    - cron: "17 17 * * 0"
   workflow_dispatch:
     inputs:
       model:
         description: Devin model name
         type: string
-        required: true
+        default: swe-2-flash-max
 
 permissions:
   contents: read
@@ -20,6 +22,7 @@ jobs:
       issues: write
     uses: ./.github/workflows/review.yml
     with:
-      model: ${{ inputs.model }}
+      # A scheduled run has no inputs.
+      model: ${{ inputs.model || 'swe-2-flash-max' }}
     secrets:
       DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
