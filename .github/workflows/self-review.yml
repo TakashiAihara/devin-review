@@ -1,7 +1,7 @@
 name: self-review
 
-# Runs the reusable workflow of the checked-out commit on this repository, weekly and by hand (to
-# check a change to it on a hosted runner).
+# Runs the reusable workflow on this repository, weekly and by hand. The review job skips a run
+# started on another branch, so a change to it can be tried here only after it is merged.
 on:
   schedule:
     - cron: "17 17 * * 0"

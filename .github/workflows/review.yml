@@ -158,6 +158,7 @@ jobs:
         id: home
         env:
           DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          REPO_OWNER: ${{ github.repository_owner }}
         shell: bash
         run: |
           home="$RUNNER_TEMP/devin-review/home"
@@ -209,12 +210,11 @@ jobs:
 
           Report real problems a careful senior reviewer would raise: bugs, security issues, data loss, race conditions, broken error handling, documentation that contradicts the code. Do not report style, naming or formatting unless the instructions below ask for it. Report each problem once, at the line where it is best fixed. Only report what you verified by reading the code; if you are not sure, leave it out.
 
-          A reusable workflow or action referenced by branch (such as @main) from a repository of the same owner is intended; do not report it.
-
           Reply with one fenced json block and nothing after it. The block holds a JSON array; each element is
           {"path": "<path relative to /repo>", "line": <line number>, "severity": "high" | "medium" | "low", "title": "<one line, Japanese>", "body": "<what is wrong, why it matters, how to fix it; Japanese, markdown allowed>"}.
           Reply with [] when you find nothing.
           EOF
+          printf '\nThe repository belongs to %s. Its own reusable workflows and actions (uses: %s/...) are referenced by @main on purpose; do not report that they are not pinned to a commit.\n' "$REPO_OWNER" "$REPO_OWNER" >> "$home/prompt.md"
           if [ -s "$home/instructions.md" ]; then
             { printf '\n## Instructions for this repository\n\n'; cat "$home/instructions.md"; } >> "$home/prompt.md"
           fi
