@@ -1,0 +1,54 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/workflow.sh
+      - run: bash tests/inputs.sh
+      - run: bash tests/home.sh
+      - run: bash tests/instructions.sh
+      - run: bash tests/reported.sh
+      - run: bash tests/export.sh
+      - run: bash tests/findings.sh
+      - run: bash tests/issues.sh
+      - run: bash tests/run.sh
+      - run: bash tests/logs.sh
+
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A release binary pinned by version, so a new actionlint rule does not fail a run nobody
+      # changed. The checksum is written here, not fetched from the release at run time, so a
+      # replaced release asset fails the check instead of vouching for itself; it is the
+      # linux_amd64 line of this version's checksums file.
+      - name: Run actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$dir"
+          cd "$dir"
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$archive"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$dir/actionlint"
