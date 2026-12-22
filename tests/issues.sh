@@ -241,12 +241,12 @@ issues='[]'
 
 # U+200B, written as bytes so no invisible character is in this file.
 z=$(printf '\342\200\213')
-run_step "$(list "$(finding src/a.txt 3 high "Title A" 'ask @alice @Bob @_c @-d @9 @@eve, (@h) mail me@example.com, a/b@v4, `@f` @g `x`, あ@い, @ g, end @')")"
-check "@name in the body: a zero-width space follows the @; code spans, an @ inside a word and other @ are left" \
-  '[ "$(head -n 1 "$FAKE/body.1")" = "ask @${z}alice @${z}Bob @${z}_c @${z}-d @${z}9 @@${z}eve, (@${z}h) mail me@example.com, a/b@v4, \`@f\` @${z}g \`x\`, あ@い, @ g, end @" ]'
-run_step "$(list "$(finding src/a.txt 3 high "Title A" $'```ts\nimport "@types/node"\n@dec\n```\n@alice\n```\n@open')")"
-check "@name in a fenced block: left as it is; after it and after an unclosed fence it is not a mention" \
-  '[ "$(head -n 7 "$FAKE/body.1" | tr "\n" "|")" = "\`\`\`ts|import \"@types/node\"|@dec|\`\`\`|@${z}alice|\`\`\`|@${z}open|" ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" 'ask @alice @Bob _@c_ @9 @@eve, (@h) mail me@example.com, a/b@v4, v2@x, `@f` @g, あ@い, @ g, end @')")"
+check "@name in the body, code included: a zero-width space follows the @; an @ after a letter or digit and other @ are left" \
+  '[ "$(head -n 1 "$FAKE/body.1")" = "ask @${z}alice @${z}Bob _@${z}c_ @${z}9 @@${z}eve, (@${z}h) mail me@example.com, a/b@v4, v2@x, \`@${z}f\` @${z}g, あ@い, @ g, end @" ]'
+run_step "$(list "$(finding src/a.txt 3 high "Title A" '&#64;a &#064;b &#x40;c &#X0040;d &commat;e &#65;f')")"
+check "@ written as an entity: becomes an @ that is not a mention" \
+  '[ "$(head -n 1 "$FAKE/body.1")" = "@${z}a @${z}b @${z}c @${z}d @${z}e &#65;f" ]'
 check "@ in the body: the fingerprint is that of the path and title" 'grep -qxF "<!-- devin-review:fingerprint=5e22588d5106a694 -->" "$FAKE/body.1"'
 
 run_step "$(list "$(finding src/@scope.txt 3 high "Title @x" "Body")")"

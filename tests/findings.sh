@@ -221,7 +221,7 @@ if os.environ["WAL"]:
     con.execute("PRAGMA wal_autocheckpoint=0")
 con.execute("CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, chat_message TEXT)")
 earlier = int(os.environ["EARLIER"])
-con.executemany("INSERT INTO message_nodes (session_id, chat_message) VALUES (?, ?)", [("first" if i < earlier else "last", r) for i, r in enumerate(sys.argv[2:])])
+con.executemany("INSERT INTO message_nodes (session_id, chat_message) VALUES (?, ?)", [("z-earlier" if i < earlier else "a-last", r) for i, r in enumerate(sys.argv[2:])])
 con.commit()
 if os.environ["WAL"]:
     os._exit(0)
@@ -257,7 +257,7 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
   "$(read_of failed /repo/d.txt)" "$(result failed "File not found")" \
   "$(read_of last /repo/./e.txt)" "$(result last "$view")" \
   '{"role": "user", "content": "hello", "tool_calls": null}' \
-  '{"role": "user", "tool_call_id": "unanswered", "content": "text"}' \
+  '{"role": "user", "tool_call_id": "unanswered", "content": "<file-view path=\"/repo/d.txt\">text"}' \
   '{"role": "tool", "tool_call_id": "unanswered", "content": null}' \
   "$(call nullpath read '{"file_path": null}')" "$(result nullpath "$view")"
 count
