@@ -148,4 +148,25 @@ check "the message with exit 0 and an empty reply: retried" '[ "$rc" = 0 ] && [ 
 run_step $'0|'"$msg"$'|[]\n'
 check "the message with exit 0 but a reply: not retried" '[ "$rc" = 0 ] && [ "$devin_n" = 1 ]'
 
+run_step $'0|Error: Authentication failed: x|[{"a": 1}]\n'
+check "a reply and exit 0 with Authentication failed in stderr: exits 0, no error" '[ "$rc" = 0 ] && ! grep -q "::error::" "$work/step.out"'
+run_step $'0|Model list unavailable|[{"a": 1}]\n'
+check "a reply and exit 0 with Model list unavailable in stderr: exits 0, no error" '[ "$rc" = 0 ] && ! grep -q "::error::" "$work/step.out"'
+
+run_step $'7|boom|partial\n'
+check "exit 7 with a reply: fails with 7, without the no-reply or the key error" '[ "$rc" = 7 ] && ! grep -q "::error::" "$work/step.out"'
+run_step $'7|Authentication failed|partial\n'
+check "exit 7 with a reply and a refused key: fails with 7 and names the key" \
+  '[ "$rc" = 7 ] && grep -q "^::error::Devin refused the key in DEVIN_API_KEY" "$work/step.out"'
+
+for code in 124 137; do
+  timed_out="::error::Devin timed out after 40 minutes (exit $code)"
+  run_step "$code|"
+  check "exit $code with no reply: fails with $code, the only error says it timed out" \
+    '[ "$rc" = "$code" ] && [ "$(grep "::error::" "$work/step.out")" = "$timed_out" ]'
+  run_step "$code|Authentication failed|partial"
+  check "exit $code with a reply and a refused key in stderr: fails with $code, the only error says it timed out" \
+    '[ "$rc" = "$code" ] && [ "$(grep "::error::" "$work/step.out")" = "$timed_out" ]'
+done
+
 finish
