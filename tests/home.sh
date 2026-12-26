@@ -44,7 +44,7 @@ check "config.json: it has no other top-level key" 'jq -e "keys == [\"auto_updat
 cp "$cfg" "$work/without-otel.json"
 run_home 'sk-abcd' '' '' https://otel.example.com/v1/logs $'Bearer otel-TOKEN9\r\n'
 check "otel: config.json gains exactly this block, both disable flags on" \
-  '[ "$rc" = 0 ] && jq -e ".otel == {logs_endpoint: \"https://otel.example.com/v1/logs\", headers: {Authorization: \"Bearer otel-TOKEN9\"}, log_export_interval_ms: 1000, disable_user_prompt_logging: true, disable_tool_logging: true, resource_attributes: {place: \"actions\", repo: \"some-owner/some-repo\"}}" "$cfg" > /dev/null'
+  '[ "$rc" = 0 ] && jq -e ".otel == {logs_endpoint: \"https://otel.example.com/v1/logs\", headers: {Authorization: \"Bearer otel-TOKEN9\", \"User-Agent\": \"devin-review\"}, log_export_interval_ms: 1000, disable_user_prompt_logging: true, disable_tool_logging: true, resource_attributes: {place: \"actions\", repo: \"some-owner/some-repo\"}}" "$cfg" > /dev/null'
 check "otel: the rest of config.json is unchanged" '[ "$(jq -S "del(.otel)" "$cfg")" = "$(jq -S . "$work/without-otel.json")" ]'
 check "otel: config.json is mode 600 and nothing else in the home holds the token" \
   '[ -n "$(find "$cfg" -perm 600)" ] && [ "$(grep -rlF "otel-TOKEN9" "$home")" = "$cfg" ]'

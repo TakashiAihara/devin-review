@@ -22,10 +22,10 @@ run_step() {
   printf 'windsurf_api_key = "%s"\n' "$key" > "$home/.local/share/devin/credentials.toml"
   printf 'not collected\n' > "$home/prompt.md"
 }
-# go <the secret as the step gets it> [a directory to put first on PATH] [OTEL_AUTHORIZATION]
+# go <the secret as the step gets it> [a directory to put first on PATH] [OTEL_AUTHORIZATION] [otel-logs-endpoint]
 go() {
   rc=0
-  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" OTEL_AUTHORIZATION="${3:-}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" OTEL_AUTHORIZATION="${3:-}" OTEL_LOGS_ENDPOINT="${4-${3:+https://otel.example.com/v1/logs}}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 run_step
@@ -72,6 +72,10 @@ run_step
 printf '%s' "$key" >> "$home/out/reply.md"
 go "$key" '' 'Bearer otel-7c1d'
 check "only the Devin key in the files, both secrets set: fails and deletes the bundle" '[ "$rc" = 1 ] && [ ! -e "$bundle" ]'
+
+run_step
+go "$key" '' 'Bearer line' ''
+check "no endpoint and a secret whose value is an ordinary word in the logs: exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
 
 mkdir "$work/failgrep"
 printf '#!/bin/sh\nexit 2\n' > "$work/failgrep/grep"; chmod +x "$work/failgrep/grep"
