@@ -75,12 +75,14 @@ jobs:
           # version ends up in an npm command line.
           [[ "$MAX_ISSUES" =~ ^[0-9]+$ ]] || { echo "::error::max-issues must be a whole number, got '$MAX_ISSUES'"; exit 1; }
           [[ "$DEVIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::devin-version must look like 3000.17.27, got '$DEVIN_VERSION'"; exit 1; }
-          # With one of the two missing Devin would only log the refused requests, and the usage
-          # would be absent without a word.
+          # Devin does not fail when its requests are refused, so a missing or malformed secret
+          # would only show as absent usage. The values are not printed: they can hold a credential.
           auth=$(printf '%s' "$OTEL_AUTHORIZATION" | tr -d '\r\n')
-          if [ -n "$OTEL_LOGS_ENDPOINT$auth" ]; then
-            [[ "$OTEL_LOGS_ENDPOINT" =~ ^https://[^[:space:]]+$ ]] || { echo "::error::otel-logs-endpoint must be an https:// URL when the secret OTEL_AUTHORIZATION is set (see README)."; exit 1; }
-            [[ "$auth" =~ ^[A-Za-z]+\ [A-Za-z0-9._~+/=-]+$ ]] || { echo "::error::The secret OTEL_AUTHORIZATION must hold a scheme, one space and a token when otel-logs-endpoint is set (see README)."; exit 1; }
+          if [ -n "$OTEL_LOGS_ENDPOINT" ]; then
+            [[ "$OTEL_LOGS_ENDPOINT" =~ ^https://[^[:space:]@?#]+$ ]] || { echo "::error::otel-logs-endpoint must be an https:// URL with no space, user name, query or fragment (see README)."; exit 1; }
+            [[ "$auth" =~ ^[A-Za-z][A-Za-z0-9-]*\ [A-Za-z0-9._~+/=:-]+$ ]] || { echo "::error::otel-logs-endpoint is set, so the secret OTEL_AUTHORIZATION must hold a scheme, one space and a token of A-Z a-z 0-9 . _ ~ + / = : - (see README)."; exit 1; }
+          elif [ -n "$auth" ]; then
+            echo "::warning::The secret OTEL_AUTHORIZATION is set but otel-logs-endpoint is empty, so no usage is sent (see README)."
           fi
           # upload-artifact refuses some characters in a name. The model is turned into the
           # same slug for both artifacts and for the issues job.
@@ -228,8 +230,9 @@ jobs:
             auth=$(printf '%s' "$OTEL_AUTHORIZATION" | tr -d '\r\n')
             # GitHub masks the whole secret, not the token on its own.
             echo "::add-mask::${auth#* }"
-            # Both disable flags are needed: by default Devin sends prompts, replies and tool
-            # arguments, which hold the repository's code.
+            # By default Devin also sends prompts, replies and tool arguments, which hold the
+            # repository's code; the two disable flags leave their lengths only. The interval is
+            # the shortest Devin takes, so a run killed at its time limit loses little.
             AUTH="$auth" jq '.otel = {
               logs_endpoint: env.OTEL_LOGS_ENDPOINT,
               headers: {Authorization: env.AUTH},
@@ -451,7 +454,7 @@ jobs:
       # The session database and logs are what tuning the prompt needs, and they are gone with
       # the runner otherwise. Artifacts of a public repository can be downloaded by anyone signed
       # in, so the bundle, and the findings that come from the model's reply, are checked for the
-      # key and dropped if they hold it.
+      # key and the OTEL_AUTHORIZATION token, and dropped if they hold either.
       - name: Collect the logs
         id: collect
         if: always() && steps.home.conclusion != 'skipped'

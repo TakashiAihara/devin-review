@@ -42,7 +42,7 @@ for bad in 1.2 v1.2.3 1.2.3-beta 1.2.3.4 '' latest '1.2.3; id' $'1.2.3\nx' '1.2.
   rejects "devin-version '${bad//$'\n'/\\n}'" swe-2-1-max SECRETVALUE 10 "$bad" "devin-version must look like"
 done
 
-run_step swe-2-1-max SECRETVALUE 10 3000.17.27 https://otel.example.com/v1/logs $'Bearer aB9._~+/=-\r\n'
+run_step swe-2-1-max SECRETVALUE 10 3000.17.27 https://otel.example.com/v1/logs $'Api-Token aB9._~+/=:-\r\n'
 check "an https endpoint and a header value with a line break after it: accepted" '[ "$rc" = 0 ]'
 
 # rejects_otel <name> <endpoint> <authorization> <text the error must contain>
@@ -52,12 +52,19 @@ rejects_otel() {
   check "$1: fails, says what is wrong and prints no token" \
     '[ "$rc" = 1 ] && grep -q "^::error::" "$work/step.out" && grep -qF -- "$want" "$work/step.out" && ! grep -q "TOKENVALUE" "$work/step.out" && ! grep -q "^slug=" "$work/output"'
 }
-rejects_otel "an authorization without an endpoint" '' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
-rejects_otel "an endpoint without an authorization" https://otel.example.com/v1/logs '' "OTEL_AUTHORIZATION must hold"
+run_step swe-2-1-max SECRETVALUE 10 3000.17.27 '' 'Bearer TOKENVALUE'
+check "an authorization without an endpoint: warns, goes on and prints no token" \
+  '[ "$rc" = 0 ] && grep -q "^::warning::" "$work/step.out" && ! grep -q "TOKENVALUE" "$work/step.out" && grep -q "^slug=" "$work/output"'
+run_step swe-2-1-max SECRETVALUE 10 3000.17.27 '' $'\r\n'
+check "neither of the two, the secret an empty line: no warning" '[ "$rc" = 0 ] && [ ! -s "$work/step.out" ]'
+for url in 'https://user:TOKENVALUE@otel.example.com/v1/logs' 'https://otel.example.com/v1/logs?key=TOKENVALUE' 'https://otel.example.com/v1/logs#TOKENVALUE'; do
+  rejects_otel "an endpoint that can carry a credential ($url)" "$url" 'Bearer x' "otel-logs-endpoint must be"
+done
+rejects_otel "an endpoint without an authorization" https://otel.example.com/v1/logs '' "the secret OTEL_AUTHORIZATION must hold"
 rejects_otel "an http endpoint" http://otel.example.com/v1/logs 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
 rejects_otel "an endpoint with a space" 'https://otel.example.com/v1 /logs' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
 for bad in TOKENVALUE 'Bearer  TOKENVALUE' 'Bearer TOKENVALUE ' 'Bearer TOKENVALUE x' 'Bearer TOKENVALUE"' ' Bearer TOKENVALUE'; do
-  rejects_otel "authorization '$bad'" https://otel.example.com/v1/logs "$bad" "OTEL_AUTHORIZATION must hold"
+  rejects_otel "authorization '$bad'" https://otel.example.com/v1/logs "$bad" "the secret OTEL_AUTHORIZATION must hold"
 done
 
 finish

@@ -65,8 +65,13 @@ check "the OTEL_AUTHORIZATION token without its scheme in the files: fails, dele
 
 run_step
 printf 'Bearer\n' >> "$cli/logs/a.log"
+go "$key" '' $'Bearer otel-7c1d\r\n'
+check "an OTEL_AUTHORIZATION that is not in the files, a line break after it: exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
+
+run_step
+printf '%s' "$key" >> "$home/out/reply.md"
 go "$key" '' 'Bearer otel-7c1d'
-check "an OTEL_AUTHORIZATION that is not in the files: exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
+check "only the Devin key in the files, both secrets set: fails and deletes the bundle" '[ "$rc" = 1 ] && [ ! -e "$bundle" ]'
 
 mkdir "$work/failgrep"
 printf '#!/bin/sh\nexit 2\n' > "$work/failgrep/grep"; chmod +x "$work/failgrep/grep"
