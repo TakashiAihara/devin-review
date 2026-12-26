@@ -56,6 +56,28 @@ The review job lists the issues already filed (`issues: read`) and the job that 
 | `model` | none, required | Devin model name, passed to `devin --model` |
 | `devin-version` | `3000.17.27` | version of the `devin` npm package installed in the container |
 | `max-issues` | `10` | most issues one run files |
+| `otel-logs-endpoint` | empty | OTLP/HTTP logs URL that receives Devin's usage events (see Usage export) |
+
+## Usage export
+
+Devin can send one event per model request (model, token counts, duration) to an OTLP/HTTP logs endpoint of yours. Nothing is sent unless you set it up:
+
+1. Add the repository secret `OTEL_AUTHORIZATION`: the whole `Authorization` header value, for example `Bearer <token>`. A token that can only write is enough.
+2. Pass both in the calling workflow. The URL is read from a repository variable here, so that it is not written in the file:
+
+```yaml
+    with:
+      model: swe-2-flash-max
+      otel-logs-endpoint: ${{ vars.OTEL_LOGS_ENDPOINT }}
+    secrets:
+      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+      OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
+```
+
+- The endpoint must be `https://`. Setting only one of the two fails the run at its first step.
+- The events carry the resource attributes `place=actions` and `repo=<owner>/<name>`.
+- Prompts, replies and tool arguments are not sent: the workflow turns off both kinds of content logging, which Devin has on by default. Checked with devin 3000.17.27 by receiving the requests of a run that read a marked file; with the two settings off, the marks were in them.
+- A receiver that is down or refuses the requests does not fail the review.
 
 ## Review instructions
 
@@ -96,9 +118,9 @@ Runs of one repository and one model run one at a time. Up to 100 more wait for 
 - The copy of the repository has no `.devin/`. With workspace trust off, Devin honours the repository's `.devin/config.json` (permissions, hooks, `read_config_from`) and `.devin/mcp_config.json` (MCP servers), and a hook or an MCP server runs as the user that can read the key.
 - The reviewer reads files with `read` and finds them with `find_file_by_name`. `grep` is denied too: with devin 3000.17.27 a recursive grep started at `/` returned the contents of files under the home that `Read(/devin-home/**)` hides from `read` (measured). The deny list names the tools devin 3000.17.27 reported; anything not named is allowed, so a different `devin-version` needs this list checked again. It covers: `exec`, `edit`, `write`, `Fetch(https://*)`, `Fetch(http://*)`, `mcp__*`, `Read(/devin-home/**)`, `web_search`, `webfetch`, `browser_preview`, `read_page_content`, `run_subagent`, `read_subagent`, `add_workspace_directory`, `request_scope`, `mcp_call_tool`, `mcp_list_servers`, `mcp_list_tools`, `mcp_read_resource`, `notebook_edit`, `write_to_process`, `kill_shell`, `skill` and `grep`.
 - Devin's own user configuration turns off `auto_update` (a new version would be installed in the background instead of the pinned one) and `subagents_enabled`, and does not load the configuration of other tools: `claude`, `cursor`, `windsurf`, `copilot`, `codex`, `kiro`, `opencode`, `zed`, `agents_standard` and `cloud`.
-- The trimmed key is registered as a mask, so the job log shows it as `***`.
+- The trimmed key is registered as a mask, so the job log shows it as `***`. So is the token of `OTEL_AUTHORIZATION`.
 - The job that files issues has only `contents: read` and `issues: write` and does not get the Devin key.
-- Before the logs and the findings are uploaded they are searched for the key (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing the key.
+- Before the logs and the findings are uploaded they are searched for the key and for the token of `OTEL_AUTHORIZATION` (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing it.
 - The key is a personal access token with your full permissions, not a scoped one. Create it with an expiry, and revoke it in Devin's settings if it leaks.
 
 ## Limits

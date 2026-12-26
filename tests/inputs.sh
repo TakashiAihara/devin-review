@@ -5,11 +5,11 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 extract review "Check the inputs"
 
-# run_step <model> <secret> <max-issues> <devin-version>
+# run_step <model> <secret> <max-issues> <devin-version> [otel-logs-endpoint] [OTEL_AUTHORIZATION]
 run_step() {
   : > "$work/output"
   rc=0
-  MODEL="$1" DEVIN_API_KEY="$2" MAX_ISSUES="$3" DEVIN_VERSION="$4" GITHUB_OUTPUT="$work/output" \
+  MODEL="$1" DEVIN_API_KEY="$2" MAX_ISSUES="$3" DEVIN_VERSION="$4" OTEL_LOGS_ENDPOINT="${5:-}" OTEL_AUTHORIZATION="${6:-}" GITHUB_OUTPUT="$work/output" \
     bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 # rejects <name> <model> <secret> <max-issues> <devin-version> <text the error must contain>
@@ -40,6 +40,24 @@ done
 
 for bad in 1.2 v1.2.3 1.2.3-beta 1.2.3.4 '' latest '1.2.3; id' $'1.2.3\nx' '1.2.x' ' 1.2.3'; do
   rejects "devin-version '${bad//$'\n'/\\n}'" swe-2-1-max SECRETVALUE 10 "$bad" "devin-version must look like"
+done
+
+run_step swe-2-1-max SECRETVALUE 10 3000.17.27 https://otel.example.com/v1/logs $'Bearer aB9._~+/=-\r\n'
+check "an https endpoint and a header value with a line break after it: accepted" '[ "$rc" = 0 ]'
+
+# rejects_otel <name> <endpoint> <authorization> <text the error must contain>
+rejects_otel() {
+  run_step swe-2-1-max SECRETVALUE 10 3000.17.27 "$2" "$3"
+  want=$4
+  check "$1: fails, says what is wrong and prints no token" \
+    '[ "$rc" = 1 ] && grep -q "^::error::" "$work/step.out" && grep -qF -- "$want" "$work/step.out" && ! grep -q "TOKENVALUE" "$work/step.out" && ! grep -q "^slug=" "$work/output"'
+}
+rejects_otel "an authorization without an endpoint" '' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
+rejects_otel "an endpoint without an authorization" https://otel.example.com/v1/logs '' "OTEL_AUTHORIZATION must hold"
+rejects_otel "an http endpoint" http://otel.example.com/v1/logs 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
+rejects_otel "an endpoint with a space" 'https://otel.example.com/v1 /logs' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
+for bad in TOKENVALUE 'Bearer  TOKENVALUE' 'Bearer TOKENVALUE ' 'Bearer TOKENVALUE x' 'Bearer TOKENVALUE"' ' Bearer TOKENVALUE'; do
+  rejects_otel "authorization '$bad'" https://otel.example.com/v1/logs "$bad" "OTEL_AUTHORIZATION must hold"
 done
 
 finish

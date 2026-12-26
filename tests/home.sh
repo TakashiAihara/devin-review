@@ -7,14 +7,14 @@ extract review "Write the Devin home"
 
 home="$work/rt/devin-review/home"
 
-# run_home <key> [instructions.md content] [reported.md content]
+# run_home <key> [instructions.md content] [reported.md content] [otel-logs-endpoint] [OTEL_AUTHORIZATION]
 run_home() {
   rm -rf "$work/rt"
   (umask 077; mkdir -p "$home")
   [ -z "${2:-}" ] || printf '%s' "$2" > "$home/instructions.md"
   [ -z "${3:-}" ] || printf '%s' "$3" > "$home/reported.md"
   rc=0
-  RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" REPO_OWNER=some-owner bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" REPO_OWNER=some-owner REPO=some-owner/some-repo OTEL_LOGS_ENDPOINT="${4:-}" OTEL_AUTHORIZATION="${5:-}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 # Spaces, a tab and a CR sit inside the key too: every whitespace character goes.
@@ -41,6 +41,17 @@ check "config.json: permissions holds nothing but deny" 'jq -e ".permissions | k
 check "config.json: auto updates and subagents are off" 'jq -e ".auto_update == false and .subagents_enabled == false" "$cfg" > /dev/null'
 check "config.json: it has no other top-level key" 'jq -e "keys == [\"auto_update\", \"permissions\", \"read_config_from\", \"subagents_enabled\"]" "$cfg" > /dev/null'
 
+cp "$cfg" "$work/without-otel.json"
+run_home 'sk-abcd' '' '' https://otel.example.com/v1/logs $'Bearer otel-TOKEN9\r\n'
+check "otel: config.json gains exactly this block, both disable flags on" \
+  '[ "$rc" = 0 ] && jq -e ".otel == {logs_endpoint: \"https://otel.example.com/v1/logs\", headers: {Authorization: \"Bearer otel-TOKEN9\"}, log_export_interval_ms: 1000, disable_user_prompt_logging: true, disable_tool_logging: true, resource_attributes: {place: \"actions\", repo: \"some-owner/some-repo\"}}" "$cfg" > /dev/null'
+check "otel: the rest of config.json is unchanged" '[ "$(jq -S "del(.otel)" "$cfg")" = "$(jq -S . "$work/without-otel.json")" ]'
+check "otel: config.json is mode 600 and nothing else in the home holds the token" \
+  '[ -n "$(find "$cfg" -perm 600)" ] && [ "$(grep -rlF "otel-TOKEN9" "$home")" = "$cfg" ]'
+check "otel: the token alone is masked, and the log holds it only in that command" \
+  'grep -qx "::add-mask::otel-TOKEN9" "$work/step.out" && [ "$(grep -c "otel-TOKEN9" "$work/step.out")" = 1 ]'
+
+run_home $'  sk-ab \t cd_9-Z \r\n\n'
 check "prompt.md: starts with the review prompt" '[ "$(head -n 1 "$home/prompt.md")" = "You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try." ]'
 check "prompt.md: with no instructions it ends with the prompt and whose repository it is" \
   '[ "$(tail -n 3 "$home/prompt.md")" = "$(printf "%s\n" "Reply with [] when you find nothing." "" "The repository belongs to some-owner. Its own reusable workflows and actions (uses: some-owner/...) are referenced by @main on purpose; do not report that they are not pinned to a commit.")" ]'
