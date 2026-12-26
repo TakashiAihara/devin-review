@@ -22,10 +22,10 @@ run_step() {
   printf 'windsurf_api_key = "%s"\n' "$key" > "$home/.local/share/devin/credentials.toml"
   printf 'not collected\n' > "$home/prompt.md"
 }
-# go <the secret as the step gets it> [a directory to put first on PATH]
+# go <the secret as the step gets it> [a directory to put first on PATH] [OTEL_AUTHORIZATION]
 go() {
   rc=0
-  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" OTEL_AUTHORIZATION="${3:-}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 run_step
@@ -56,6 +56,22 @@ run_step
 ln -s "$home/.local/share/devin/credentials.toml" "$home/out/link"
 go "$key"
 check "a symlink to the credentials file in out/: its content is checked, so the bundle is deleted" '[ "$rc" = 1 ] && [ ! -e "$bundle" ]'
+
+run_step
+printf 'a\0botel-7c1d\0c' >> "$cli/sessions.db"
+go "$key" '' $'Bearer otel-7c1d\r\n'
+check "the OTEL_AUTHORIZATION token without its scheme in the files: fails, deletes the bundle and names no token" \
+  '[ "$rc" = 1 ] && [ ! -e "$bundle" ] && grep -q "^::error::" "$work/step.out" && ! grep -q "7c1d" "$work/step.out"'
+
+run_step
+printf 'Bearer\n' >> "$cli/logs/a.log"
+go "$key" '' $'Bearer otel-7c1d\r\n'
+check "an OTEL_AUTHORIZATION that is not in the files, a line break after it: exits 0" '[ "$rc" = 0 ] && [ -d "$bundle" ]'
+
+run_step
+printf '%s' "$key" >> "$home/out/reply.md"
+go "$key" '' 'Bearer otel-7c1d'
+check "only the Devin key in the files, both secrets set: fails and deletes the bundle" '[ "$rc" = 1 ] && [ ! -e "$bundle" ]'
 
 mkdir "$work/failgrep"
 printf '#!/bin/sh\nexit 2\n' > "$work/failgrep/grep"; chmod +x "$work/failgrep/grep"

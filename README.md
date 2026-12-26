@@ -14,8 +14,8 @@ A reusable GitHub Actions workflow that has the Devin CLI read a whole repositor
 - The summary also says how many of the tracked files Devin read, from its session database (the last attempt's session); if it read none, the run fails and files nothing. The count depends on how the default `devin-version` records a read, so check it after changing that input.
 - An `@name` in a finding's body gets a zero-width space after the `@`, so that it does not notify that person. That includes `@name` in code, so a copied `@types/node` carries the invisible character. An `@` after a letter or a digit (`name@version`) is left as it is.
 - A body that would exceed GitHub's 65536 characters has the model's text cut and ends with `(以下省略)`; the lines the workflow adds are kept.
-- Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). If the bundle contains the Devin key, or cannot be checked, it is deleted and the job fails.
-- The findings themselves are kept for 7 days as `devin-review-findings-<model>`, for the job that files the issues. They are checked for the Devin key like the logs, and not uploaded if they hold it.
+- Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). If the bundle contains the Devin key or the token of `OTEL_AUTHORIZATION`, or cannot be checked, it is deleted and the job fails.
+- The findings themselves are kept for 7 days as `devin-review-findings-<model>`, for the job that files the issues. They are checked like the logs, and not uploaded if they hold either.
 
 ## Use
 
@@ -56,6 +56,32 @@ The review job lists the issues already filed (`issues: read`) and the job that 
 | `model` | none, required | Devin model name, passed to `devin --model` |
 | `devin-version` | `3000.17.27` | version of the `devin` npm package installed in the container |
 | `max-issues` | `10` | most issues one run files |
+| `otel-logs-endpoint` | empty | OTLP/HTTP logs URL that receives Devin's usage events (see Usage export) |
+
+## Usage export
+
+Devin can send its OpenTelemetry log events to an OTLP/HTTP endpoint of yours, for example to add up model requests, token counts and durations per repository. Nothing is sent unless you set it up:
+
+1. Add the repository secret `OTEL_AUTHORIZATION`: the whole `Authorization` header value, for example `Bearer <token>`. A token that can only write is enough.
+2. Add the repository variable `OTEL_LOGS_ENDPOINT`: the full URL, path included, for example `https://otel.example.com/v1/logs`. Devin appends nothing to it.
+3. Pass both in the calling workflow:
+
+```yaml
+    with:
+      model: swe-2-flash-max
+      otel-logs-endpoint: ${{ vars.OTEL_LOGS_ENDPOINT }}
+    secrets:
+      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+      OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
+```
+
+- What is sent: every log event Devin has, not only the one per model request (`api_request`: model, token counts, duration). The others include session start and end, tool decisions and results, and errors. They hold tool names, lengths and, for an error, its message.
+- Devin adds attributes of its own to every event, among them `user.id` (the owner of the key), its version, the OS and the time zone. The workflow adds `place=actions` and `repo=<owner>/<name>`, the same names for every caller.
+- What is not sent: the text of prompts and replies, and tool arguments and results. The workflow turns that logging off; Devin has it on by default. Checked with devin 3000.17.27 by receiving the requests of a run that read a marked file: with the logging off no mark was in them, with Devin's defaults the marks of the prompt, the file, its name and the reply were. Check it again before you change `devin-version`.
+- The URL is printed in the run log, which anyone can read in a public repository, so it must not hold a credential: a user name, a query or a fragment in it is refused.
+- Only an `Authorization` header can be sent, with a scheme and a token of `A-Z a-z 0-9 . _ ~ + / = : -`.
+- With the endpoint set and the secret missing or malformed, the run fails at its first step. With only the secret set it warns and sends nothing.
+- A receiver that refuses the requests, cannot be reached or never answers does not fail the review, and Devin 3000.17.27 writes nothing about it to the run log. Watch for missing events on the receiving side.
 
 ## Review instructions
 
@@ -88,7 +114,7 @@ The fingerprint is made of the path and the title, and the title is written by t
 
 Runs of one repository and one model run one at a time. Up to 100 more wait for their turn (`queue: max`); with GitHub's default queue a newer waiting run would replace the one already waiting. Runs of different models do not wait for each other in the review, but their runs that file issues do: they file one at a time, so that one does not miss the other's fingerprints. Concurrency is per repository, so runs in different repositories do not wait for each other at all; spread the cron times across your repositories.
 
-`max-issues` and `devin-version` are checked before the review starts: `max-issues` must be a whole number and `devin-version` three numbers separated by dots.
+`max-issues`, `devin-version` and the usage export settings are checked before the review starts: `max-issues` must be a whole number and `devin-version` three numbers separated by dots.
 
 ## Security
 
@@ -96,9 +122,9 @@ Runs of one repository and one model run one at a time. Up to 100 more wait for 
 - The copy of the repository has no `.devin/`. With workspace trust off, Devin honours the repository's `.devin/config.json` (permissions, hooks, `read_config_from`) and `.devin/mcp_config.json` (MCP servers), and a hook or an MCP server runs as the user that can read the key.
 - The reviewer reads files with `read` and finds them with `find_file_by_name`. `grep` is denied too: with devin 3000.17.27 a recursive grep started at `/` returned the contents of files under the home that `Read(/devin-home/**)` hides from `read` (measured). The deny list names the tools devin 3000.17.27 reported; anything not named is allowed, so a different `devin-version` needs this list checked again. It covers: `exec`, `edit`, `write`, `Fetch(https://*)`, `Fetch(http://*)`, `mcp__*`, `Read(/devin-home/**)`, `web_search`, `webfetch`, `browser_preview`, `read_page_content`, `run_subagent`, `read_subagent`, `add_workspace_directory`, `request_scope`, `mcp_call_tool`, `mcp_list_servers`, `mcp_list_tools`, `mcp_read_resource`, `notebook_edit`, `write_to_process`, `kill_shell`, `skill` and `grep`.
 - Devin's own user configuration turns off `auto_update` (a new version would be installed in the background instead of the pinned one) and `subagents_enabled`, and does not load the configuration of other tools: `claude`, `cursor`, `windsurf`, `copilot`, `codex`, `kiro`, `opencode`, `zed`, `agents_standard` and `cloud`.
-- The trimmed key is registered as a mask, so the job log shows it as `***`.
+- The trimmed key is registered as a mask, so the job log shows it as `***`. So is the token of `OTEL_AUTHORIZATION`.
 - The job that files issues has only `contents: read` and `issues: write` and does not get the Devin key.
-- Before the logs and the findings are uploaded they are searched for the key (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing the key.
+- Before the logs and the findings are uploaded they are searched for the key and for the token of `OTEL_AUTHORIZATION` (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing it.
 - The key is a personal access token with your full permissions, not a scoped one. Create it with an expiry, and revoke it in Devin's settings if it leaks.
 
 ## Limits

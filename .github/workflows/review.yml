@@ -18,10 +18,17 @@ on:
         description: Most issues one run files
         type: number
         default: 10
+      otel-logs-endpoint:
+        description: OTLP/HTTP logs URL that receives Devin's usage events; empty sends nothing
+        type: string
+        default: ""
     secrets:
       # Not required, so a missing secret reaches the first step's message instead of failing
       # the call without naming it.
       DEVIN_API_KEY:
+        required: false
+      # The whole header value, for example "Bearer <token>".
+      OTEL_AUTHORIZATION:
         required: false
 
 permissions:
@@ -58,6 +65,8 @@ jobs:
           DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
           MAX_ISSUES: ${{ inputs.max-issues }}
           DEVIN_VERSION: ${{ inputs.devin-version }}
+          OTEL_LOGS_ENDPOINT: ${{ inputs.otel-logs-endpoint }}
+          OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
         shell: bash
         run: |
           [ -n "$MODEL" ] || { echo "::error::The model input is empty. Pass a Devin model name (see README)."; exit 1; }
@@ -66,6 +75,15 @@ jobs:
           # version ends up in an npm command line.
           [[ "$MAX_ISSUES" =~ ^[0-9]+$ ]] || { echo "::error::max-issues must be a whole number, got '$MAX_ISSUES'"; exit 1; }
           [[ "$DEVIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::devin-version must look like 3000.17.27, got '$DEVIN_VERSION'"; exit 1; }
+          # Devin does not fail when its requests are refused, so a missing or malformed secret
+          # would only show as absent usage. The values are not printed: they can hold a credential.
+          auth=$(printf '%s' "$OTEL_AUTHORIZATION" | tr -d '\r\n')
+          if [ -n "$OTEL_LOGS_ENDPOINT" ]; then
+            [[ "$OTEL_LOGS_ENDPOINT" =~ ^https://[^[:space:]@?#]+$ ]] || { echo "::error::otel-logs-endpoint must be an https:// URL with no space, user name, query or fragment (see README)."; exit 1; }
+            [[ "$auth" =~ ^[A-Za-z][A-Za-z0-9-]*\ [A-Za-z0-9._~+/=:-]+$ ]] || { echo "::error::otel-logs-endpoint is set, so the secret OTEL_AUTHORIZATION must hold a scheme, one space and a token of A-Z a-z 0-9 . _ ~ + / = : - (see README)."; exit 1; }
+          elif [ -n "$auth" ]; then
+            echo "::warning::The secret OTEL_AUTHORIZATION is set but otel-logs-endpoint is empty, so no usage is sent (see README)."
+          fi
           # upload-artifact refuses some characters in a name. The model is turned into the
           # same slug for both artifacts and for the issues job.
           echo "slug=$(printf '%s' "$MODEL" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
@@ -159,6 +177,9 @@ jobs:
         env:
           DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
           REPO_OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+          OTEL_LOGS_ENDPOINT: ${{ inputs.otel-logs-endpoint }}
+          OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
         shell: bash
         run: |
           home="$RUNNER_TEMP/devin-review/home"
@@ -205,6 +226,23 @@ jobs:
             }
           }
           EOF
+          if [ -n "$OTEL_LOGS_ENDPOINT" ]; then
+            auth=$(printf '%s' "$OTEL_AUTHORIZATION" | tr -d '\r\n')
+            # GitHub masks the whole secret, not the token on its own.
+            echo "::add-mask::${auth#* }"
+            # By default Devin also sends prompts, replies and tool arguments, which hold the
+            # repository's code; the two disable flags leave their lengths only. The interval is
+            # the shortest Devin takes, so a run killed at its time limit loses little.
+            AUTH="$auth" jq '.otel = {
+              logs_endpoint: env.OTEL_LOGS_ENDPOINT,
+              headers: {Authorization: env.AUTH},
+              log_export_interval_ms: 1000,
+              disable_user_prompt_logging: true,
+              disable_tool_logging: true,
+              resource_attributes: {place: "actions", repo: env.REPO}
+            }' "$home/.config/devin/config.json" > "$home/config.tmp"
+            mv "$home/config.tmp" "$home/.config/devin/config.json"
+          fi
           cat > "$home/prompt.md" <<'EOF'
           You are reviewing the whole repository checked out at /repo. Read the code with your read and find_file_by_name tools; you cannot search file contents, run commands, edit files or fetch URLs, and you must not try.
 
@@ -416,12 +454,13 @@ jobs:
       # The session database and logs are what tuning the prompt needs, and they are gone with
       # the runner otherwise. Artifacts of a public repository can be downloaded by anyone signed
       # in, so the bundle, and the findings that come from the model's reply, are checked for the
-      # key and dropped if they hold it.
+      # key and the OTEL_AUTHORIZATION token, and dropped if they hold either.
       - name: Collect the logs
         id: collect
         if: always() && steps.home.conclusion != 'skipped'
         env:
           DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
         shell: bash
         run: |
           home="$RUNNER_TEMP/devin-review/home"
@@ -439,6 +478,9 @@ jobs:
           # one matches everything. With no usable key the home step wrote no credentials file.
           key=$(printf '%s' "$DEVIN_API_KEY" | tr -d ' \t\r\n')
           [ -n "$key" ] || { echo "No usable key; nothing to look for in the bundle"; exit 0; }
+          patterns=("$key")
+          auth=$(printf '%s' "$OTEL_AUTHORIZATION" | tr -d '\r\n')
+          if [ -n "${auth#* }" ]; then patterns+=("${auth#* }"); fi
           # The findings file is absent when the step that writes it failed.
           findings="$RUNNER_TEMP/devin-review/findings.json"
           targets=("$bundle")
@@ -446,10 +488,10 @@ jobs:
           # 0 is a match and 1 no match; anything else means the search did not run, so it is
           # treated as a match rather than letting the files through unchecked. The pattern goes
           # through a file so the key stays out of grep's argv.
-          rc=0; grep -rqF -f <(printf '%s\n' "$key") "${targets[@]}" || rc=$?
+          rc=0; grep -rqF -f <(printf '%s\n' "${patterns[@]}") "${targets[@]}" || rc=$?
           if [ "$rc" != 1 ]; then
             rm -rf "$bundle" "$findings"
-            echo "::error::The collected logs or the findings contain the Devin key, or could not be checked (grep exit $rc); they were deleted, not uploaded."
+            echo "::error::The collected logs or the findings contain the Devin key or the OTEL_AUTHORIZATION token, or could not be checked (grep exit $rc); they were deleted, not uploaded."
             exit 1
           fi
       # Only after the collect step finished: a failure before its key check would otherwise
