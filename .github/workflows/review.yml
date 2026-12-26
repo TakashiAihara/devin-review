@@ -232,10 +232,11 @@ jobs:
             echo "::add-mask::${auth#* }"
             # By default Devin also sends prompts, replies and tool arguments, which hold the
             # repository's code; the two disable flags leave their lengths only. The interval is
-            # the shortest Devin takes, so a run killed at its time limit loses little.
+            # the shortest Devin takes, so a run killed at its time limit loses little. Devin sends
+            # no User-Agent, and Cloudflare's Bot Fight Mode challenged such a request from a runner.
             AUTH="$auth" jq '.otel = {
               logs_endpoint: env.OTEL_LOGS_ENDPOINT,
-              headers: {Authorization: env.AUTH},
+              headers: {Authorization: env.AUTH, "User-Agent": "devin-review"},
               log_export_interval_ms: 1000,
               disable_user_prompt_logging: true,
               disable_tool_logging: true,

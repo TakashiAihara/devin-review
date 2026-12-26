@@ -79,7 +79,8 @@ Devin can send its OpenTelemetry log events to an OTLP/HTTP endpoint of yours, f
 - Devin adds attributes of its own to every event, among them `user.id` (the owner of the key), its version, the OS and the time zone. The workflow adds `place=actions` and `repo=<owner>/<name>`.
 - What is not sent: the text of prompts and replies, and tool arguments and results (an error message that quotes one is the exception; no error was seen in the check below). The workflow turns that logging off; Devin has it on by default. Checked with devin 3000.17.27 by receiving the requests of a run that read a marked file: with the logging off no mark was in them, with Devin's defaults the marks of the prompt, the file, its name and the reply were. Check it again before you change `devin-version`.
 - The URL is printed in the run log, which anyone can read in a public repository, so it must not hold a credential. It must start with `https://`, and a user name, a query or a fragment in it is refused, but only after the log has shown it: revoke a credential refused that way. A token in the path is not detected.
-- Only an `Authorization` header can be sent, with a scheme and a token of `A-Z a-z 0-9 . _ ~ + / = : -`.
+- The requests carry `User-Agent: devin-review`; Devin itself sends none, which a bot filter in front of the receiver may refuse.
+- Only an `Authorization` header can be sent for authentication, with a scheme and a token of `A-Z a-z 0-9 . _ ~ + / = : -`.
 - With the endpoint set and the secret missing or malformed, the run fails at its first step. With only the secret set it warns and sends nothing.
 - A receiver that refuses the requests, cannot be reached or never answers does not fail the review, and Devin 3000.17.27 writes nothing about it to the run log. Watch for missing events on the receiving side.
 

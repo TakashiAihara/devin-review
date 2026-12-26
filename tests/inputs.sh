@@ -58,14 +58,14 @@ check "an authorization without an endpoint: warns, goes on and prints no token"
 run_step swe-2-1-max SECRETVALUE 10 3000.17.27 '' $'\r\n'
 check "neither of the two, the secret an empty line: no warning" '[ "$rc" = 0 ] && [ ! -s "$work/step.out" ]'
 for url in 'https://user:TOKENVALUE@otel.example.com/v1/logs' 'https://otel.example.com/v1/logs?key=TOKENVALUE' 'https://otel.example.com/v1/logs#TOKENVALUE'; do
-  rejects_otel "an endpoint that can carry a credential ($url)" "$url" 'Bearer x' "otel-logs-endpoint must be"
+  rejects_otel "an endpoint that can carry a credential ($url)" "$url" 'Bearer x' "revoke any credential in it"
 done
 rejects_otel "an endpoint without an authorization" https://otel.example.com/v1/logs '' "the secret OTEL_AUTHORIZATION must hold"
 rejects_otel "an http endpoint" http://otel.example.com/v1/logs 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
 rejects_otel "an endpoint with text before the scheme" 'xhttps://otel.example.com/v1/logs' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
 rejects_otel "a scheme starting with a digit" https://otel.example.com/v1/logs '2Bearer TOKENVALUE' "the secret OTEL_AUTHORIZATION must hold"
 rejects_otel "an endpoint with a space" 'https://otel.example.com/v1 /logs' 'Bearer TOKENVALUE' "otel-logs-endpoint must be"
-for bad in TOKENVALUE 'Bearer  TOKENVALUE' 'Bearer TOKENVALUE ' 'Bearer TOKENVALUE x' 'Bearer TOKENVALUE"' ' Bearer TOKENVALUE'; do
+for bad in TOKENVALUE 'Bearer ' 'Bearer  TOKENVALUE' 'Bearer TOKENVALUE ' 'Bearer TOKENVALUE x' 'Bearer TOKENVALUE"' ' Bearer TOKENVALUE'; do
   rejects_otel "authorization '$bad'" https://otel.example.com/v1/logs "$bad" "the secret OTEL_AUTHORIZATION must hold"
 done
 
