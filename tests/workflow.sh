@@ -26,7 +26,7 @@ for step in "Check the inputs" "Write the Devin home" "Collect the logs"; do
   check "$step: gets both secrets through env" \
     '[ "$(env_of review "$step" DEVIN_API_KEY)" = "\${{ secrets.DEVIN_API_KEY }}" ] && [ "$(env_of review "$step" OTEL_AUTHORIZATION)" = "\${{ secrets.OTEL_AUTHORIZATION }}" ]'
 done
-for step in "Check the inputs" "Write the Devin home"; do
+for step in "Check the inputs" "Write the Devin home" "Collect the logs"; do
   check "$step: gets the endpoint through env" '[ "$(env_of review "$step" OTEL_LOGS_ENDPOINT)" = "\${{ inputs.otel-logs-endpoint }}" ]'
 done
 check "Write the Devin home: gets the repository through env" '[ "$(env_of review "Write the Devin home" REPO)" = "\${{ github.repository }}" ]'
