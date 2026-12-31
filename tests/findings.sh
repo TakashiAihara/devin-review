@@ -192,8 +192,8 @@ run_step "\`\`\`json
 \`\`\`"
 check "every finding dropped: exits 0 with an empty list" '[ "$rc" = 0 ] && json_is "[]"'
 
-# "Count the files read", on session databases shaped like Devin's.
-extract review "Count the files read"
+# "Check that the diff was read", on session databases shaped like Devin's.
+extract review "Check that the diff was read"
 repo="$work/counted"
 db="$work/rt/devin-review/home/.local/share/devin/cli/sessions.db"
 mkdir -p "$repo"
@@ -255,6 +255,7 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
   "$(call broken read '"{"')" "$(result broken "$view")" \
   "$(call nopath read '{}')" "$(result nopath "$view")" \
   "$(read_of failed /repo/d.txt)" "$(result failed "File not found")" \
+  "$(read_of thediff /pr/pr.diff)" "$(result thediff "$view")" \
   "$(read_of last /repo/./e.txt)" "$(result last "$view")" \
   '{"role": "user", "content": "hello", "tool_calls": null}' \
   '{"role": "user", "tool_call_id": "unanswered", "content": "<file-view path=\"/repo/d.txt\">text"}' \
@@ -263,39 +264,45 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
 count
 check "files read: distinct answered reads of tracked files are counted, a, b and e" 'counted 3'
 
-wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")"
+wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")" "$(read_of w3 /pr/pr.diff)" "$(result w3 "$view")"
 check "a database whose rows are only in the -wal file: the fixture is one" '[ -s "$db-wal" ] && ! grep -qaF "message_nodes" "$db"'
 count
 check "a database whose rows are only in the -wal file: they are counted" 'counted 2'
 
-new_db "$(read_of r c.txt)" "$(result r "$view")" null '{"role": "assistant", "tool_calls": [{"id": "x"}]}'
+new_db "$(read_of d ../pr/pr.diff)" "$(result d "$view")" "$(read_of r c.txt)" "$(result r "$view")" null '{"role": "assistant", "tool_calls": [{"id": "x"}]}'
 count
 check "a relative path, a null row and a call without a name: the path is taken from /repo, the others are skipped" 'counted 1'
 
-nothing="Devin read no file of the repository; nothing is filed"
-earlier=2 new_db "$(read_of r /repo/a.txt)" "$(result r "$view")" '{"role": "assistant", "content": "[]"}'
+nothing="Devin did not read the diff; nothing is posted"
+new_db "$(read_of d /pr/pr.diff)" "$(result d "$view")"
 count
-check "files read only in an earlier attempt: fails, saying no file was read" 'refused "$nothing"'
-new_db "$(read_of denied /repo/c.txt)" "$(result denied "Read access to '/repo/c.txt' was denied")"
+check "only the diff read: passes, with 0 files counted" 'counted 0'
+new_db "$(read_of r /repo/a.txt)" "$(result r "$view")"
 count
-check "only a denied read: fails, saying no file was read" 'refused "$nothing"'
+check "files read but not the diff: fails" 'refused "$nothing"'
+earlier=2 new_db "$(read_of r /pr/pr.diff)" "$(result r "$view")" '{"role": "assistant", "content": "[]"}'
+count
+check "the diff read only in an earlier attempt: fails" 'refused "$nothing"'
+new_db "$(read_of denied /pr/pr.diff)" "$(result denied "Read access to '/pr/pr.diff' was denied")"
+count
+check "only a denied read: fails" 'refused "$nothing"'
 check "only a denied read: the summary says 0 of 5" '[ "$(cat "$work/summary.md")" = "devin-review: Devin read 0 of 5 tracked files" ]'
-check "only a denied read: no path from the database is printed" '! grep -q "c\.txt" "$work/step.out"'
+check "only a denied read: no path from the database is printed" '! grep -q "pr\.diff" "$work/step.out"'
 new_db
 count
-check "an empty table: fails, saying no file was read" 'refused "$nothing"'
+check "an empty table: fails" 'refused "$nothing"'
 
 rm -rf "$work/rt"
 count
-check "no database: fails with its own message" 'refused "Devin'\''s session database does not exist; nothing is filed"'
+check "no database: fails with its own message" 'refused "Devin'\''s session database does not exist; nothing is posted"'
 check "no database: none is created and no count is reported" '[ ! -e "$db" ] && [ ! -s "$work/summary.md" ]'
 
 new_db
 rm "$db"; python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE other (x)")' "$db"
 count
-check "no message_nodes table: fails with its own message" 'refused "Devin'\''s session database has no message_nodes table; nothing is filed"'
+check "no message_nodes table: fails with its own message" 'refused "Devin'\''s session database has no message_nodes table; nothing is posted"'
 
-unreadable="Devin's session database could not be read; nothing is filed"
+unreadable="Devin's session database could not be read; nothing is posted"
 printf 'SECRET-TEXT not a database, long enough to be taken for a header of one' > "$db"
 count
 check "not a database: fails with its own message and prints nothing of it" 'refused "$unreadable" && ! grep -q "SECRET-TEXT\|Traceback" "$work/step.out"'

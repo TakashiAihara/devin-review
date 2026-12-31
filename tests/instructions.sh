@@ -8,18 +8,21 @@ extract review "Write the review instructions"
 repo="$work/repo"
 out="$work/rt/devin-review/home/instructions.md"
 
-# run_step [the contents of .github/devin-review.yaml; absent when not given]
+# run_step [the contents of .github/devin-review.yaml on the base; absent when not given] [its
+# contents on the head]: a base commit, then a head that changes src/a.ts and docs/x.md only.
 run_step() {
   rm -rf "$repo" "$work/rt"
-  mkdir -p "$repo/src" "$repo/docs" "$work/rt"
+  mkdir -p "$repo/src" "$repo/docs" "$repo/.github" "$work/rt"
   git -C "$repo" init -q
-  : > "$repo/src/a.ts"; : > "$repo/docs/x.md"
-  git -C "$repo" add src/a.ts docs/x.md
-  # Tracked files only count: this one is on disk but not in the index.
-  : > "$repo/docs/untracked.py"
-  if [ $# -gt 0 ]; then mkdir -p "$repo/.github"; printf '%s\n' "$1" > "$repo/.github/devin-review.yaml"; fi
+  : > "$repo/src/a.ts"; : > "$repo/docs/x.md"; : > "$repo/docs/unchanged.py"
+  if [ $# -gt 0 ]; then printf '%s\n' "$1" > "$repo/.github/devin-review.yaml"; fi
+  git -C "$repo" add .; git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q -m base
+  base=$(git -C "$repo" rev-parse HEAD)
+  echo a >> "$repo/src/a.ts"; echo x >> "$repo/docs/x.md"
+  if [ $# -gt 1 ]; then printf '%s\n' "$2" > "$repo/.github/devin-review.yaml"; fi
+  git -C "$repo" add .; git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q -m head
   rc=0
-  (cd "$repo" && RUNNER_TEMP="$work/rt" bash -eo pipefail "$work/step.sh") > "$work/step.out" 2>&1 || rc=$?
+  (cd "$repo" && RUNNER_TEMP="$work/rt" BASE_SHA="$base" MERGE_BASE="$base" HEAD_SHA="$(git rev-parse HEAD)" bash -eo pipefail "$work/step.sh") > "$work/step.out" 2>&1 || rc=$?
 }
 # expect_fail <name> <yaml> [text the output must contain]
 expect_fail() {
@@ -47,10 +50,10 @@ run_step 'reviews:
     - path: "docs/*.md"
       instructions: Docs rule.'
 printf 'Global rule.\n\n### Files matching **/*.ts\n\nTS rule.\n\n### Files matching docs/*.md\n\nDocs rule.\n' > "$work/expected"
-check "path entries: instructions first, then the entries that match a tracked file, in order" '[ "$rc" = 0 ] && cmp -s "$out" "$work/expected"'
-check "path entries: the one matching only an untracked file is left out" '! grep -q "Python rule" "$out"'
+check "path entries: instructions first, then the entries that match a changed file, in order" '[ "$rc" = 0 ] && cmp -s "$out" "$work/expected"'
+check "path entries: the one matching only an unchanged file is left out" '! grep -q "Python rule" "$out"'
 check "path entries: the log says how many were read and which did not match" \
-  'grep -qx "3 path entries read, 2 matched" "$work/step.out" && grep -qx "docs/\*\*/\*.py: no tracked file" "$work/step.out"'
+  'grep -qx "3 path entries read, 2 matched" "$work/step.out" && grep -qx "docs/\*\*/\*.py: no changed file" "$work/step.out"'
 
 run_step 'reviews:
   path_instructions:
@@ -118,5 +121,10 @@ expect_fail "a whitespace-only reviews.instructions and nothing else" 'reviews:
 run_step "reviews:
   instructions: $(head -c 20000 /dev/zero | tr '\0' 'a')"
 check "reviews.instructions of exactly 20000 characters: accepted" '[ "$rc" = 0 ] && [ "$(wc -c < "$out")" -eq 20001 ]'
+
+run_step 'reviews:
+  instructions: Base rule.' 'reviews:
+  instructions: Head rule.'
+check "a pull request that edits the file: the base's version is used" '[ "$rc" = 0 ] && [ "$(cat "$out")" = "Base rule." ]'
 
 finish

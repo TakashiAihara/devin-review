@@ -20,10 +20,10 @@ jobs:
       - run: bash tests/inputs.sh
       - run: bash tests/home.sh
       - run: bash tests/instructions.sh
-      - run: bash tests/reported.sh
+      - run: bash tests/diff.sh
       - run: bash tests/export.sh
       - run: bash tests/findings.sh
-      - run: bash tests/issues.sh
+      - run: bash tests/post.sh
       - run: bash tests/run.sh
       - run: bash tests/logs.sh
 

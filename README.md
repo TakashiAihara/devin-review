@@ -1,34 +1,33 @@
 # devin-review
 
-A reusable GitHub Actions workflow that has the Devin CLI read a whole repository and files each new finding as a GitHub issue, written in Japanese.
+A reusable GitHub Actions workflow that has the Devin CLI review each pull request and posts its findings in Japanese as one pull request review, with a comment on each line it is about.
 
-- It reviews the repository as it is at the latest commit of the default branch, not a pull request. A caller runs it on a schedule or by hand.
+- It reviews pull requests only. A run started by anything else (a schedule, by hand, `pull_request_target`) reviews nothing.
 - The caller names the model; there is no default.
-- Devin runs in a container that holds a read-only copy of the repository and a home directory of the run's own. Its permission rules deny the tools listed under Security, including content search, and reading its own home directory.
-- Files under `.devin/` are not given to the reviewer: Devin would honour that directory's configuration, which can add hooks and MCP servers that run with access to the Devin key. The copy of the repository is the tracked files without `.devin/`.
-- Each finding has a path, a line, a severity (`high`, `medium` or `low`), a title and a body. A finding on a path that is not a tracked file is dropped.
-- Each finding becomes one issue with the label `devin-review`. The issue body ends with a marker holding a fingerprint of the path and the title; a finding whose fingerprint is already in an open or a closed issue with that label is not filed again.
-- A run files at most `max-issues` issues, the `high` ones first. Findings over the limit are not kept anywhere: the next run reviews again and may report them again.
-- The workflow never closes an issue. A closed issue keeps its fingerprint, so the same path and title are not filed again; to have a finding reported anew, remove the `devin-review` label from the issue (the next run's prompt also lists every labelled issue as already reported, so removing only the marker is not enough).
-- The run's summary says how many findings there were, how many were filed, skipped as already filed, and left over because of the limit.
-- The summary also says how many of the tracked files Devin read, from its session database (the last attempt's session); if it read none, the run fails and files nothing. The count depends on how the default `devin-version` records a read, so check it after changing that input.
-- An `@name` in a finding's body gets a zero-width space after the `@`, so that it does not notify that person. That includes `@name` in code, so a copied `@types/node` carries the invisible character. An `@` after a letter or a digit (`name@version`) is left as it is.
-- A body that would exceed GitHub's 65536 characters has the model's text cut and ends with `(以下省略)`; the lines the workflow adds are kept.
-- Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). If the bundle contains the Devin key or the token of `OTEL_AUTHORIZATION`, or cannot be checked, it is deleted and the job fails.
-- The findings themselves are kept for 7 days as `devin-review-findings-<model>`, for the job that files the issues. They are checked like the logs, and not uploaded if they hold either.
+- Devin runs in a container that holds a read-only copy of the repository at the pull request's head, the diff with the title and description, and a home directory of the run's own. Its permission rules deny the tools listed under Security, including content search, and reading its own home directory.
+- Files under `.devin/` are not given to the reviewer: Devin would honour that directory's configuration, which can add hooks and MCP servers that run with access to the Devin key. The copy is the tracked files without `.devin/`; the diff still shows a change to them.
+- Each finding has a path, a line, a severity (`high`, `medium` or `low`), a title and a body. A finding on a path the head does not track is dropped.
+- A finding on a line the diff shows becomes an inline comment. A finding on any other line is listed in the review's body, because GitHub refuses a whole review over one comment outside the diff. A run with no findings posts no review.
+- One comment per pull request and model says what the last run did (the reviewed commit and no findings, or how many). Every run that gets as far as posting rewrites it; a run that fails earlier leaves it at the commit it names.
+- Every push reviews the whole pull request again and cancels the review of the previous push. A finding is dropped when the same model already commented on that line (and the comment is not outdated), or listed that line in an earlier review's body and the line is still outside the diff. A different finding on the same line is dropped with it. Only what `github-actions[bot]` posted counts, and each model's reviews are told apart.
+- A run in which Devin did not read the diff fails and posts nothing, and so does one whose reply is not the list of findings the prompt asks for. The check depends on how the default `devin-version` records a read, so check it after changing that input.
+- Drafts are reviewed too. Pull requests from forks, and runs started by a bot, are skipped: forks and Dependabot get no secrets.
+- An `@name` in a finding gets a zero-width space after the `@`, so that it does not notify that person. That includes `@name` in code, so a copied `@types/node` carries the invisible character. An `@` after a letter or a digit (`name@version`) is left as it is.
+- Devin's session database and logs are kept for 14 days as the run's artifact `devin-review-logs-<model>` (the model with every character outside letters, digits, `.`, `_` and `-` turned into `-`). The findings and the diff are kept for 7 days as `devin-review-findings-<model>`, for the job that posts them. If any of them contains the Devin key or the token of `OTEL_AUTHORIZATION`, or cannot be checked, they are deleted and the job fails.
+
+Up to commit `9b9b4cc` this workflow reviewed a whole repository on a schedule and filed issues. That is not part of it any more.
 
 ## Use
 
 1. Create a Devin personal access token and add it as the repository secret `DEVIN_API_KEY`. It carries your full permissions: create it with an expiry (see Security).
-2. Add a workflow, for example `.github/workflows/devin-review.yml`:
+2. Add `.github/workflows/devin-review.yml`:
 
 ```yaml
 name: devin-review
 
 on:
-  schedule:
-    - cron: "17 3 * * 1"
-  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -37,7 +36,7 @@ jobs:
   review:
     permissions:
       contents: read
-      issues: write
+      pull-requests: write
     uses: TakashiAihara/devin-review/.github/workflows/review.yml@main
     with:
       model: swe-2-flash-max
@@ -45,17 +44,14 @@ jobs:
       DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
 ```
 
-The review job lists the issues already filed (`issues: read`) and the job that files them writes (`issues: write`). Granting `issues: write` to the calling job, as above, covers both.
+If the repository had the scheduled `devin-review.yml` and it was disabled, GitHub keeps the file's workflow disabled after its content changes. Run `gh workflow enable devin-review.yml` once the new one is merged.
 
 `@main` follows this repository, so a prompt change here reaches every caller at once. Pin a commit instead if you want to review each change before it runs.
-
-`model` is required and has no default. The workflow runs only on the default branch of the calling repository; a run started on another branch is skipped.
 
 | input | default | meaning |
 | --- | --- | --- |
 | `model` | none, required | Devin model name, passed to `devin --model` |
 | `devin-version` | `3000.17.27` | version of the `devin` npm package installed in the container |
-| `max-issues` | `10` | most issues one run files |
 | `otel-logs-endpoint` | empty | OTLP/HTTP logs URL that receives Devin's log events (see Usage export) |
 
 ## Usage export
@@ -102,34 +98,25 @@ reviews:
 ```
 
 - `reviews.instructions` is a string of at most 20000 characters. It comes first in the prompt. An empty or whitespace-only string counts as not given.
-- `reviews.path_instructions` has the shape of CodeRabbit's `reviews.path_instructions`. An entry is passed to the reviewer when its `path` glob matches at least one tracked file. Each entry needs a `path` and `instructions` (at most 20000 characters).
+- `reviews.path_instructions` has the shape of CodeRabbit's `reviews.path_instructions`. An entry is passed to the reviewer when its `path` glob matches at least one file the pull request changes. Each entry needs a `path` and `instructions` (at most 20000 characters).
 - The file must have at least one of the two keys, so a misspelt key does not pass silently. A file that does not exist is fine: the review runs with the general prompt only.
 - Globs are matched by git's `:(glob)` pathspec, not CodeRabbit's minimatch. Braces (`**/*.{ts,js}`), extglob (`+(a|b)`), and a leading `!` or `#` are not supported and fail the job; split or rewrite such an entry.
-- The file is read from the default branch the review runs on, so a change takes effect once it is merged. The run log says how many path entries were read and which matched.
-
-## Duplicates
-
-The fingerprint is made of the path and the title, and the title is written by the model, so a finding that a later run words differently gets another fingerprint and can be filed again. To lower that, the prompt of each run ends with a section listing the issues already filed with the label `devin-review` (open and closed, the newest 300), each as `- <state> <path>: <title>`, and tells the model not to report them again even in other words. It lowers the number of duplicates; it does not remove them. If the list cannot be read, the run fails rather than review without it.
-
-## Serialization
-
-Runs of one repository and one model run one at a time. Up to 100 more wait for their turn (`queue: max`); with GitHub's default queue a newer waiting run would replace the one already waiting. Runs of different models do not wait for each other in the review, but their runs that file issues do: they file one at a time, so that one does not miss the other's fingerprints. Concurrency is per repository, so runs in different repositories do not wait for each other at all; spread the cron times across your repositories.
-
-`max-issues`, `devin-version` and the usage export settings are checked before the review starts: `max-issues` must be a whole number and `devin-version` three numbers separated by dots.
+- The file is read from the pull request's base, so a pull request cannot change the instructions for its own review; a change takes effect once it is merged. The run log says how many path entries were read and which matched.
 
 ## Security
 
-- Devin runs in a `node:22` container pinned by digest, as root in the container, with a copy of the repository mounted read-only at `/repo` and its home at `/devin-home`. The container gets no variable from the runner. Devin's permission rules cannot express "read only the repository", and its read tools are allowed everywhere by default; in the container the only things to read are the repository and the home, and a deny rule hides the home, which holds the key. The rule is matched on the resolved path: a symlink in the repository to the home, `/proc/self/root/devin-home` and `..` segments were refused too.
+- Devin runs in a `node:22` container pinned by digest, as root in the container, with a copy of the repository mounted read-only at `/repo`, the diff and the description at `/pr`, and its home at `/devin-home`. The container gets no variable from the runner. Devin's permission rules cannot express "read only the repository", and its read tools are allowed everywhere by default; in the container the only things to read are the repository, the diff and the home, and a deny rule hides the home, which holds the key. The rule is matched on the resolved path: a symlink in the repository to the home, `/proc/self/root/devin-home` and `..` segments were refused too.
 - The copy of the repository has no `.devin/`. With workspace trust off, Devin honours the repository's `.devin/config.json` (permissions, hooks, `read_config_from`) and `.devin/mcp_config.json` (MCP servers), and a hook or an MCP server runs as the user that can read the key.
 - The reviewer reads files with `read` and finds them with `find_file_by_name`. `grep` is denied too: with devin 3000.17.27 a recursive grep started at `/` returned the contents of files under the home that `Read(/devin-home/**)` hides from `read` (measured). The deny list names the tools devin 3000.17.27 reported; anything not named is allowed, so a different `devin-version` needs this list checked again. It covers: `exec`, `edit`, `write`, `Fetch(https://*)`, `Fetch(http://*)`, `mcp__*`, `Read(/devin-home/**)`, `web_search`, `webfetch`, `browser_preview`, `read_page_content`, `run_subagent`, `read_subagent`, `add_workspace_directory`, `request_scope`, `mcp_call_tool`, `mcp_list_servers`, `mcp_list_tools`, `mcp_read_resource`, `notebook_edit`, `write_to_process`, `kill_shell`, `skill` and `grep`.
 - Devin's own user configuration turns off `auto_update` (a new version would be installed in the background instead of the pinned one) and `subagents_enabled`, and does not load the configuration of other tools: `claude`, `cursor`, `windsurf`, `copilot`, `codex`, `kiro`, `opencode`, `zed`, `agents_standard` and `cloud`.
 - The trimmed key is registered as a mask, so the job log shows it as `***`. So is the token of `OTEL_AUTHORIZATION`.
-- The job that files issues has only `contents: read` and `issues: write` and does not get the Devin key.
-- Before the logs and the findings are uploaded they are searched for the key and for the token of `OTEL_AUTHORIZATION` (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing it.
+- The job that posts the review has only `contents: read` and `pull-requests: write` and does not get the Devin key.
+- The text of a pull request can steer what the model writes. The reviewer can only read, and what it writes reaches the pull request as comments only.
+- Before the logs, the findings and the diff are uploaded they are searched for the key and for the token of `OTEL_AUTHORIZATION` (also inside the binary session database). If it is found, or the search fails, they are deleted and the job fails without printing it.
 - The key is a personal access token with your full permissions, not a scoped one. Create it with an expiry, and revoke it in Devin's settings if it leaks.
 
 ## Limits
 
-- Free models appear to share one account-wide rate limit with your own Devin sessions (observed once): a review run can use up the limit your interactive sessions draw on, and the other way round.
-- `swe-2-1-max` sometimes ends its turn with an empty reply. The run retries it, up to 3 attempts in total; any other failure fails the run at once, and so does a timeout. Each attempt is limited to 40 minutes. The stderr of every attempt is kept in `out/stderr.log` of the logs artifact, each under a line `--- attempt <n> exit <code>`. A run that ends without a reply fails with `Devin ended without a reply after <n> attempts`, and one that timed out says so. A non-empty reply with exit 0 is used whatever stderr says.
-- One review can take 20-40 minutes.
+- Free models appear to share one account-wide rate limit with your own Devin sessions (observed once): reviews can use up the limit your interactive sessions draw on, and the other way round. Reviews of different pull requests do not wait for each other.
+- `swe-2-1-max` sometimes ends its turn with an empty reply. The run retries that once; any other failure fails the run at once, and so does a timeout. Each attempt is limited to 25 minutes. The stderr of every attempt is kept in `out/stderr.log` of the logs artifact, each under a line `--- attempt <n> exit <code>`. A non-empty reply with exit 0 is used whatever stderr says.
+- A pull request that changes nothing fails, since there is nothing to review.

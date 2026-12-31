@@ -104,6 +104,14 @@ go "$key"
 check "key in findings.json: fails, deletes the findings and the bundle, and names no key" \
   '[ "$rc" = 1 ] && [ ! -e "$findings" ] && [ ! -e "$bundle" ] && grep -q "^::error::" "$work/step.out" && ! grep -q "9f3a" "$work/step.out"'
 
+run_step
+mkdir -p "$work/rt/devin-review/pr"
+printf '+%s\n' "$key" > "$work/rt/devin-review/pr/pr.diff"
+printf '[]\n' > "$findings"
+go "$key"
+check "key in the diff: fails and deletes the diff, the findings and the bundle" \
+  '[ "$rc" = 1 ] && [ ! -e "$work/rt/devin-review/pr/pr.diff" ] && [ ! -e "$findings" ] && [ ! -e "$bundle" ] && ! grep -q "9f3a" "$work/step.out"'
+
 wf="$root/.github/workflows/review.yml"
 step_index() { yq ".jobs.review.steps | to_entries | .[] | select($1) | .key" "$wf"; }
 collect_i=$(step_index '.value.name == "Collect the logs"')

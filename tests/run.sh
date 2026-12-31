@@ -74,7 +74,7 @@ chowned() { [ "$(cat "$FAKE/chown_calls")" = "-R${tab}4242:4343${tab}$home${tab}
 run_step $'0||[]\n'
 check "one good attempt: exits 0 and Devin is called once" '[ "$rc" = 0 ] && [ "$devin_n" = 1 ]'
 check "one good attempt: the reply is what Devin wrote to stdout" '[ "$(cat "$home/out/reply.md")" = "[]" ]'
-prefix="run${tab}--rm${tab}-v${tab}$work/rt/devin-review/repo:/repo:ro${tab}-v${tab}$home:/devin-home${tab}-e${tab}HOME=/devin-home${tab}-e${tab}XDG_CONFIG_HOME=/devin-home/.config${tab}-e${tab}XDG_DATA_HOME=/devin-home/.local/share${tab}-w${tab}/repo${tab}node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63${tab}bash${tab}-c${tab}"
+prefix="run${tab}--rm${tab}-v${tab}$work/rt/devin-review/repo:/repo:ro${tab}-v${tab}$work/rt/devin-review/pr:/pr:ro${tab}-v${tab}$home:/devin-home${tab}-e${tab}HOME=/devin-home${tab}-e${tab}XDG_CONFIG_HOME=/devin-home/.config${tab}-e${tab}XDG_DATA_HOME=/devin-home/.local/share${tab}-w${tab}/repo${tab}node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63${tab}bash${tab}-c${tab}"
 line=$(head -n 1 "$FAKE/docker_calls")
 check "one good attempt: docker gets exactly the specified arguments before the command" '[ "${line:0:${#prefix}}" = "$prefix" ]'
 check "one good attempt: the container runs as root and the repository mount is the export, not the workspace" \
@@ -86,28 +86,26 @@ check "one good attempt: no env file and no other variable is passed" \
 check "one good attempt: the CLI is installed at the given version" 'grep -qx "install${tab}-g${tab}devin@3000.17.27${tab}" "$FAKE/npm_calls"'
 check "one good attempt: Devin gets exactly the specified arguments" \
   '[ "$(cat "$FAKE/devin_calls")" = "--process-model${tab}in-process${tab}-p${tab}--respect-workspace-trust${tab}false${tab}--model${tab}swe-2-1-max${tab}--prompt-file${tab}$home/prompt.md${tab}" ]'
-check "one good attempt: each attempt is limited to 40 minutes" '[ "$(cat "$FAKE/timeout_calls" | head -n 1 | cut -f1-3)" = "-k${tab}30${tab}40m" ]'
+check "one good attempt: each attempt is limited to 25 minutes" '[ "$(cat "$FAKE/timeout_calls" | head -n 1 | cut -f1-3)" = "-k${tab}30${tab}25m" ]'
 check "one good attempt: Devin reads nothing from stdin" '[ ! -s "$FAKE/devin_stdin.1" ]'
 check "one good attempt: the home is handed back to the runner's uid and gid" 'chowned'
 printf '%s\n' '--- attempt 1 exit 0' '' > "$work/expected.err"
 check "one good attempt: stderr.log holds the attempt's header and its stderr" 'cmp -s "$home/out/stderr.log" "$work/expected.err"'
 
-run_step $'1|'"$msg"$'\n1|'"$msg"$'\n0||[{"third": 1}]\n'
-check "empty replies twice, then a good one: three attempts, exits 0, the last reply is kept" \
-  '[ "$rc" = 0 ] && [ "$devin_n" = 3 ] && [ "$(cat "$home/out/reply.md")" = "[{\"third\": 1}]" ]'
-printf '%s\n' '--- attempt 1 exit 1' "$msg" '--- attempt 2 exit 1' "$msg" '--- attempt 3 exit 0' '' > "$work/expected.err"
-check "empty replies twice, then a good one: stderr.log keeps every attempt under its header" 'cmp -s "$home/out/stderr.log" "$work/expected.err"'
-check "empty replies twice, then a good one: the home is handed back once" 'chowned'
+run_step $'1|'"$msg"$'\n0||[{"second": 1}]\n'
+check "an empty reply, then a good one: two attempts, exits 0, the last reply is kept" \
+  '[ "$rc" = 0 ] && [ "$devin_n" = 2 ] && [ "$(cat "$home/out/reply.md")" = "[{\"second\": 1}]" ]'
+printf '%s\n' '--- attempt 1 exit 1' "$msg" '--- attempt 2 exit 0' '' > "$work/expected.err"
+check "an empty reply, then a good one: stderr.log keeps every attempt under its header" 'cmp -s "$home/out/stderr.log" "$work/expected.err"'
+check "an empty reply, then a good one: the home is handed back once" 'chowned'
 
-run_step $'1|'"$msg"$'\n1|'"$msg"$'\n1|'"$msg"$'\n0||[]\n'
-check "three empty replies: exactly three attempts, then the step fails with Devin's exit code" '[ "$rc" = 1 ] && [ "$devin_n" = 3 ]'
-check "three empty replies: the tail of stderr is in the log" 'grep -qF "$msg" "$work/step.out"'
-check "three empty replies: the error says there was no reply after 3 attempts" 'grep -qx "::error::Devin ended without a reply after 3 attempts" "$work/step.out"'
-check "three empty replies: the home is handed back" 'chowned'
-
-run_step $'0|'"$msg"$'\n0|'"$msg"$'\n0|'"$msg"$'\n0||[]\n'
-check "empty replies with exit 0 on every attempt: three attempts, then the step fails instead of exiting 0" '[ "$rc" = 1 ] && [ "$devin_n" = 3 ]'
-check "empty replies with exit 0 on every attempt: the error says there was no reply after 3 attempts" 'grep -qx "::error::Devin ended without a reply after 3 attempts" "$work/step.out"'
+for code in 1 0; do
+  run_step "$code|$msg"$'\n'"$code|$msg"$'\n0||[]\n'
+  check "two empty replies with exit $code: exactly two attempts, then the step fails" '[ "$rc" = 1 ] && [ "$devin_n" = 2 ]'
+  check "two empty replies with exit $code: the tail of stderr is in the log and the error counts the attempts" \
+    'grep -qF "$msg" "$work/step.out" && grep -qx "::error::Devin ended without a reply after 2 attempts" "$work/step.out"'
+  check "two empty replies with exit $code: the home is handed back" 'chowned'
+done
 
 run_step $'0|\n0||[]\n'
 check "an empty reply with exit 0 and no known message: not retried, the step fails" '[ "$rc" = 1 ] && [ "$devin_n" = 1 ]'
@@ -160,8 +158,8 @@ check "exit 7 with a reply and a refused key: fails with 7 and names the key" \
   '[ "$rc" = 7 ] && grep -q "^::error::Devin refused the key in DEVIN_API_KEY" "$work/step.out"'
 
 for code in 124 137; do
-  ended="::error::Devin timed out after 40 minutes"
-  [ "$code" = 124 ] || ended="::error::Devin was killed: it ignored the 40 minute timeout or ran out of memory"
+  ended="::error::Devin timed out after 25 minutes"
+  [ "$code" = 124 ] || ended="::error::Devin was killed: it ignored the 25 minute timeout or ran out of memory"
   run_step "$code|$msg"$'\n0||[]\n'
   check "exit $code with the message and no reply: not retried, fails with $code and names why" \
     '[ "$rc" = "$code" ] && [ "$devin_n" = 1 ] && [ "$(grep "::error::" "$work/step.out")" = "$ended" ]'
