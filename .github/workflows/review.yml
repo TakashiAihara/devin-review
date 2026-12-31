@@ -681,13 +681,26 @@ jobs:
             | ($remaining | map(select(.inline))) as $inline
             | ($remaining | map(select(.inline | not))) as $offdiff
             | ("`" + $model + "` のレビュー") as $title
-            | ($title + (if ($offdiff | length) == 0 then "" else "\n\ndiff の外の行への指摘:\n" + ($offdiff | map(item) | join("\n")) end)) as $head_part
-            | ($offdiff | map([.path, .line])) as $offkeys
-            # Many findings off the diff can exceed the limit for one body even though each fits.
-            | def fit: if length > 60000 then .[:60000] + "\n(以下省略)" else . end;
-              (($head_part | fit) + "\n\n<!-- devin-review-keys " + ({listed: $offkeys} | tojson) + " -->\n" + $marker) as $body
-            | (($head_part + "\n\nGitHub が行コメントを受け付けなかった指摘:\n" + ($inline | map(item) | join("\n")) | fit)
-                + "\n\n<!-- devin-review-keys " + ({listed: $offkeys, refused: ($inline | map([.path, .line]))} | tojson) + " -->\n" + $marker) as $fallback_body
+            # Many findings can exceed the limit for one body even though each fits. Only the
+            # findings a body shows are recorded as said: one left out is posted on a later push,
+            # when the ones shown are skipped. The keys count toward the limit, as they are in the
+            # body too. The first finding is always shown, cut if it has to be, so a long one
+            # cannot hold back the rest for good.
+            | def pack($budget; $first): reduce .[] as $f ({shown: [], len: 0};
+                (($f | item | length) + ([$f.path, $f.line] | tojson | length) + 1) as $n
+                | if ($first and (.shown | length) == 0) or .len + $n <= $budget then .shown += [$f] | .len += $n else . end);
+              def fit: if length > 60000 then .[:60000] + "\n(以下省略)" else . end;
+              def section($h; $s): if ($s | length) == 0 then "" else "\n\n" + $h + ":\n" + ($s | map(item) | join("\n")) end;
+              def later($n): if $n == 0 then "" else "\n\n本文に収まらなかった " + ($n | tostring) + " 件は次の push で載せる" end;
+              def keys($k): "\n\n<!-- devin-review-keys " + ($k | tojson) + " -->\n" + $marker;
+              ($offdiff | pack(60000; true)) as $off
+            | ($inline | pack(60000 - $off.len; ($off.shown | length) == 0)) as $ref
+            | ($off.shown | map([.path, .line])) as $offkeys
+            | (($title + section("diff の外の行への指摘"; $off.shown) | fit) + later(($offdiff | length) - ($off.shown | length))
+                + keys({listed: $offkeys})) as $body
+            | (($title + section("diff の外の行への指摘"; $off.shown) + section("GitHub が行コメントを受け付けなかった指摘"; $ref.shown)
+                | fit) + later(($offdiff | length) + ($inline | length) - ($off.shown | length) - ($ref.shown | length))
+                + keys({listed: $offkeys, refused: ($ref.shown | map([.path, .line]))})) as $fallback_body
             | {
                 total: ($reply_data.findings | length),
                 remaining: ($remaining | length),

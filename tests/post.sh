@@ -249,7 +249,16 @@ long=$(head -c 60000 /dev/zero | tr '\0' '@')
 run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 13, body: $b}, {path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')"
 check "text that grows past the limit: every body is cut under 65536 characters and keeps its marker" \
   '[ "$rc" = 0 ] && payload 1 "[.body, .comments[].body] | all((length < 65536) and endswith(\"$mine\") and contains(\"(以下省略)\"))"'
-check "text that grows past the limit: the lines listed are still recorded for the next push" 'payload 1 ".body | contains(\"[[\\\"src/a.txt\\\",7],[\\\"src/a.txt\\\",8]]\")"'
+check "text that grows past the limit: only the line the body shows is recorded" 'payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\") and contains(\"本文に収まらなかった 1 件は次の push で載せる\")"'
+cut_review=$(jq -c --argjson u '{"login":"github-actions[bot]"}' '{user: $u, body}' "$FAKE/payload.1.json")
+run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')" '[]' "[$cut_review]"
+check "next push after a cut body: the finding left out is posted, the one shown is not" \
+  '[ "$rc" = 0 ] && [ "$posts" = 1 ] && payload 1 ".body | contains(\"src/a.txt:8\") and (contains(\"src/a.txt:7\") | not) and contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",8]]}\")"'
+
+many=$(jq -nc '[range(1; 2001) | {path: "src/a.txt", line: (1000 + .), body: "short"}]')
+run_step "$many"
+check "many short findings: the body with its keys stays under 65536 characters" \
+  '[ "$rc" = 0 ] && payload 1 "(.body | length) < 65536 and (.body | contains(\"次の push で載せる\"))"'
 
 rm "$in/pr/pr.diff"
 go
