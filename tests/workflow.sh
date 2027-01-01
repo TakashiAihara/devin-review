@@ -8,19 +8,26 @@ set -euo pipefail
 wf="$root/.github/workflows/review.yml"
 y() { yq "$1" "$wf"; }
 
-check "review job: runs of one repository and model queue, up to 100, and none is cancelled" \
-  '[ "$(y ".jobs.review.concurrency.group")" = "devin-review-\${{ github.repository }}-\${{ inputs.model }}" ] && [ "$(y ".jobs.review.concurrency.cancel-in-progress")" = false ] && [ "$(y ".jobs.review.concurrency.queue")" = max ]'
-check "issues job: all runs of one repository queue in one group, up to 100, and none is cancelled" \
-  '[ "$(y ".jobs.issues.concurrency.group")" = "devin-review-issues-\${{ github.repository }}" ] && [ "$(y ".jobs.issues.concurrency.cancel-in-progress")" = false ] && [ "$(y ".jobs.issues.concurrency.queue")" = max ]'
-check "review job: contents read and issues read, nothing else" '[ "$(y ".jobs.review.permissions | to_entries | map(.key + \"=\" + .value) | join(\",\")")" = "contents=read,issues=read" ]'
-check "issues job: contents read and issues write, nothing else" '[ "$(y ".jobs.issues.permissions | to_entries | map(.key + \"=\" + .value) | join(\",\")")" = "contents=read,issues=write" ]'
+check "review job: a push cancels the review of the same pull request and model" \
+  '[ "$(y ".jobs.review.concurrency.group")" = "devin-review-\${{ github.repository }}-\${{ github.event.pull_request.number }}-\${{ inputs.model }}" ] && [ "$(y ".jobs.review.concurrency.cancel-in-progress")" = true ]'
+check "post job: posts for one pull request and model wait for each other, and none is cancelled" \
+  '[ "$(y ".jobs.post.concurrency.group")" = "devin-review-post-\${{ github.repository }}-\${{ github.event.pull_request.number }}-\${{ inputs.model }}" ] && [ "$(y ".jobs.post.concurrency.cancel-in-progress")" = false ]'
+check "review job: contents read, nothing else" '[ "$(y ".jobs.review.permissions | to_entries | map(.key + \"=\" + .value) | join(\",\")")" = "contents=read" ]'
+check "post job: contents read and pull-requests write, nothing else" '[ "$(y ".jobs.post.permissions | to_entries | map(.key + \"=\" + .value) | join(\",\")")" = "contents=read,pull-requests=write" ]'
+check "review job: only a pull request from this repository that no bot started" \
+  '[ "$(y ".jobs.review.if" | tr "\n" " " | tr -s " ")" = "github.event_name == '"'"'pull_request'"'"' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '"'"'[bot]'"'"') " ]'
+check "post job: no secret reaches it" '! y ".jobs.post" | grep -q "secrets\."'
+check "event job: any event but a pull request fails the run, with no permission and no secret" \
+  '[ "$(y ".jobs.event.if")" = "github.event_name != '"'"'pull_request'"'"'" ] && [ "$(y ".jobs.event.permissions | length")" = 0 ] && ! y ".jobs.event" | grep -q "secrets\." && y ".jobs.event.steps[0].run" | grep -q "^exit 1$"'
 
 env_of() { y ".jobs.$1.steps[] | select(.name == \"$2\") | .env.$3"; }
-check "Check the inputs: gets max-issues and devin-version through env" \
-  '[ "$(env_of review "Check the inputs" MAX_ISSUES)" = "\${{ inputs.max-issues }}" ] && [ "$(env_of review "Check the inputs" DEVIN_VERSION)" = "\${{ inputs.devin-version }}" ]'
-check "List the reported issues: gets the token and the repository through env" \
-  '[ "$(env_of review "List the reported issues" GH_TOKEN)" = "\${{ github.token }}" ] && [ "$(env_of review "List the reported issues" REPO)" = "\${{ github.repository }}" ]'
-check "File the issues: gets the server URL of the running instance through env" '[ "$(env_of issues "File the issues" SERVER_URL)" = "\${{ github.server_url }}" ]'
+check "Check the inputs: gets devin-version through env" '[ "$(env_of review "Check the inputs" DEVIN_VERSION)" = "\${{ inputs.devin-version }}" ]'
+for step in "Write the diff and check out the head" "Write the review instructions"; do
+  check "$step: gets the base and the head of the event through env" \
+    '[ "$(env_of review "$step" BASE_SHA)" = "\${{ github.event.pull_request.base.sha }}" ] && [ "$(env_of review "$step" HEAD_SHA)" = "\${{ github.event.pull_request.head.sha }}" ]'
+done
+check "Post the review: gets the head, the pull request and the model through env" \
+  '[ "$(env_of post "Post the review" HEAD_SHA)" = "\${{ github.event.pull_request.head.sha }}" ] && [ "$(env_of post "Post the review" PR)" = "\${{ github.event.pull_request.number }}" ] && [ "$(env_of post "Post the review" MODEL)" = "\${{ inputs.model }}" ]'
 
 for step in "Check the inputs" "Write the Devin home" "Collect the logs"; do
   check "$step: gets both secrets through env" \
@@ -32,8 +39,8 @@ done
 check "Write the Devin home: gets the repository through env" '[ "$(env_of review "Write the Devin home" REPO)" = "\${{ github.repository }}" ]'
 
 names=$(y '.jobs.review.steps[].name | select(. != null)' | tr '\n' ',')
-check "review job: the repository is exported before Devin runs and the issues are listed before the home is written" \
-  '[ "$names" = "Check the inputs,Write the review instructions,List the reported issues,Write the Devin home,Export the repository,Run Devin,Count the files read,Read the findings,Collect the logs," ]'
+check "review job: the head is checked out before the export, and the export is made before Devin runs" \
+  '[ "$names" = "Check the inputs,Write the diff and check out the head,Write the review instructions,Write the Devin home,Export the repository,Run Devin,Check that the diff was read,Read the findings,Collect the logs," ]'
 
 check "dependabot: updates GitHub Actions" '[ "$(yq ".updates[].\"package-ecosystem\"" "$root/.github/dependabot.yml")" = github-actions ]'
 check "test.yml: the actionlint archive is checked against a checksum written in the workflow" \

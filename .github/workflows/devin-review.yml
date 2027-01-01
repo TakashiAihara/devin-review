@@ -1,0 +1,21 @@
+name: devin-review
+
+# Runs the reusable workflow on this repository's own pull requests, so a change to it is tried by
+# the pull request that makes it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/review.yml
+    with:
+      model: swe-2-flash-max
+    secrets:
+      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}

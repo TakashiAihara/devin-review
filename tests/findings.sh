@@ -175,6 +175,7 @@ check "paths that are not a tracked file (untracked, a directory, a glob, missin
   '[ "$rc" = 0 ] && json_is "[{\"path\":\"src/a.txt\",\"line\":3,\"severity\":\"high\",\"title\":\"Title A\",\"body\":\"Body A\"}]"'
 check "paths that are not a tracked file: the log counts the drops" 'grep -qx "6 findings read, 5 dropped, 1 kept" "$work/step.out"'
 check "paths that are not a tracked file: the step summary counts the drops" 'grep -qx "devin-review: 6 findings read, 5 dropped, 1 kept" "$work/summary.md"'
+check "paths that are not a tracked file: the count dropped is left for the post job" '[ "$(cat "$work/rt/devin-review/dropped")" = 5 ]'
 
 run_step "\`\`\`json
 [{\"path\": \"/repo/src/a.txt\", \"line\": 3, \"severity\": \"high\", \"title\": \"Title A\", \"body\": \"Body A\"}, {\"path\": \"./src/b.txt\", \"line\": 1, \"severity\": \"low\", \"title\": \"Title B\", \"body\": \"Body B\"}, {\"path\": \"/repo/src/new.txt\", \"line\": 1, \"severity\": \"low\", \"title\": \"Title N\", \"body\": \"Body N\"}]
@@ -190,10 +191,10 @@ check "a line written as 1.0: becomes 1" '[ "$rc" = 0 ] && grep -qF "\"line\":1,
 run_step "\`\`\`json
 [$new1]
 \`\`\`"
-check "every finding dropped: exits 0 with an empty list" '[ "$rc" = 0 ] && json_is "[]"'
+check "every finding dropped: exits 0 with an empty list" '[ "$rc" = 0 ] && json_is "[]" && [ "$(cat "$work/rt/devin-review/dropped")" = 1 ]'
 
-# "Count the files read", on session databases shaped like Devin's.
-extract review "Count the files read"
+# "Check that the diff was read", on session databases shaped like Devin's.
+extract review "Check that the diff was read"
 repo="$work/counted"
 db="$work/rt/devin-review/home/.local/share/devin/cli/sessions.db"
 mkdir -p "$repo"
@@ -207,6 +208,9 @@ echo 'raise SystemExit(9)' > "$repo/json.py"
 call() { jq -nc --arg id "$1" --arg n "$2" --argjson a "$3" '{role: "assistant", content: "", tool_calls: [{id: $id, name: $n, arguments: $a, index: 0, kind: "function"}]}'; }
 result() { jq -nc --arg id "$1" --arg c "$2" '{role: "tool", tool_call_id: $id, content: $c}'; }
 view='<file-view path="/repo/x">text'
+# diff_view <start> <end> <total>: a read of the diff, with the range Devin 3000.17.27 puts in the tag.
+diff_view() { printf '<file-view path="/pr/pr.diff" start_line="%s" end_line="%s" total_lines="%s">\n   1|text' "$1" "$2" "$3"; }
+whole=$(diff_view 1 10 10)
 read_of() { call "$1" read "{\"file_path\": \"$2\"}"; }
 
 # new_db [rows...]: the database with one message_nodes row per argument. With wal=1 the table and
@@ -255,6 +259,7 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
   "$(call broken read '"{"')" "$(result broken "$view")" \
   "$(call nopath read '{}')" "$(result nopath "$view")" \
   "$(read_of failed /repo/d.txt)" "$(result failed "File not found")" \
+  "$(read_of thediff /pr/pr.diff)" "$(result thediff "$whole")" \
   "$(read_of last /repo/./e.txt)" "$(result last "$view")" \
   '{"role": "user", "content": "hello", "tool_calls": null}' \
   '{"role": "user", "tool_call_id": "unanswered", "content": "<file-view path=\"/repo/d.txt\">text"}' \
@@ -263,39 +268,58 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
 count
 check "files read: distinct answered reads of tracked files are counted, a, b and e" 'counted 3'
 
-wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")"
+wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")" "$(read_of w3 /pr/pr.diff)" "$(result w3 "$whole")"
 check "a database whose rows are only in the -wal file: the fixture is one" '[ -s "$db-wal" ] && ! grep -qaF "message_nodes" "$db"'
 count
 check "a database whose rows are only in the -wal file: they are counted" 'counted 2'
 
-new_db "$(read_of r c.txt)" "$(result r "$view")" null '{"role": "assistant", "tool_calls": [{"id": "x"}]}'
+new_db "$(read_of d ../pr/pr.diff)" "$(result d "$whole")" "$(read_of r c.txt)" "$(result r "$view")" null '{"role": "assistant", "tool_calls": [{"id": "x"}]}'
 count
 check "a relative path, a null row and a call without a name: the path is taken from /repo, the others are skipped" 'counted 1'
 
-nothing="Devin read no file of the repository; nothing is filed"
-earlier=2 new_db "$(read_of r /repo/a.txt)" "$(result r "$view")" '{"role": "assistant", "content": "[]"}'
+nothing="Devin did not read the diff; nothing is posted"
+new_db "$(read_of d /pr/pr.diff)" "$(result d "$whole")"
 count
-check "files read only in an earlier attempt: fails, saying no file was read" 'refused "$nothing"'
-new_db "$(read_of denied /repo/c.txt)" "$(result denied "Read access to '/repo/c.txt' was denied")"
+check "only the diff read: passes, with 0 files counted" 'counted 0'
+new_db "$(read_of p1 /pr/pr.diff)" "$(result p1 "$(diff_view 1 4 10)")" "$(read_of p3 /pr/pr.diff)" "$(result p3 "$(diff_view 8 10 10)")" \
+  "$(read_of p2 /pr/pr.diff)" "$(result p2 "$(diff_view 4 8 10)")"
 count
-check "only a denied read: fails, saying no file was read" 'refused "$nothing"'
+check "the diff read in three parts, out of order: passes" 'counted 0'
+new_db "$(read_of p1 /pr/pr.diff)" "$(result p1 "$(diff_view 1 4 10)")"
+count
+check "only the first part of the diff read: fails" 'refused "Devin read lines 1-4 of the diff'\''s 10 and not the rest; nothing is posted"'
+new_db "$(read_of p1 /pr/pr.diff)" "$(result p1 "$(diff_view 1 4 10)")" "$(read_of p3 /pr/pr.diff)" "$(result p3 "$(diff_view 6 10 10)")"
+count
+check "the diff read with a gap at line 5: fails" 'refused "Devin read lines 1-4 of the diff'\''s 10 and not the rest; nothing is posted"'
+new_db "$(read_of d /pr/pr.diff)" "$(result d "$view")"
+count
+check "a read of the diff that does not say its lines: fails" 'refused "Devin'\''s reads of the diff do not say which lines they returned; nothing is posted"'
+new_db "$(read_of r /repo/a.txt)" "$(result r "$view")"
+count
+check "files read but not the diff: fails" 'refused "$nothing"'
+earlier=2 new_db "$(read_of r /pr/pr.diff)" "$(result r "$whole")" '{"role": "assistant", "content": "[]"}'
+count
+check "the diff read only in an earlier attempt: fails" 'refused "$nothing"'
+new_db "$(read_of denied /pr/pr.diff)" "$(result denied "Read access to '/pr/pr.diff' was denied")"
+count
+check "only a denied read: fails" 'refused "$nothing"'
 check "only a denied read: the summary says 0 of 5" '[ "$(cat "$work/summary.md")" = "devin-review: Devin read 0 of 5 tracked files" ]'
-check "only a denied read: no path from the database is printed" '! grep -q "c\.txt" "$work/step.out"'
+check "only a denied read: no path from the database is printed" '! grep -q "pr\.diff" "$work/step.out"'
 new_db
 count
-check "an empty table: fails, saying no file was read" 'refused "$nothing"'
+check "an empty table: fails" 'refused "$nothing"'
 
 rm -rf "$work/rt"
 count
-check "no database: fails with its own message" 'refused "Devin'\''s session database does not exist; nothing is filed"'
+check "no database: fails with its own message" 'refused "Devin'\''s session database does not exist; nothing is posted"'
 check "no database: none is created and no count is reported" '[ ! -e "$db" ] && [ ! -s "$work/summary.md" ]'
 
 new_db
 rm "$db"; python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE other (x)")' "$db"
 count
-check "no message_nodes table: fails with its own message" 'refused "Devin'\''s session database has no message_nodes table; nothing is filed"'
+check "no message_nodes table: fails with its own message" 'refused "Devin'\''s session database has no message_nodes table; nothing is posted"'
 
-unreadable="Devin's session database could not be read; nothing is filed"
+unreadable="Devin's session database could not be read; nothing is posted"
 printf 'SECRET-TEXT not a database, long enough to be taken for a header of one' > "$db"
 count
 check "not a database: fails with its own message and prints nothing of it" 'refused "$unreadable" && ! grep -q "SECRET-TEXT\|Traceback" "$work/step.out"'
