@@ -17,6 +17,8 @@ check "post job: contents read and pull-requests write, nothing else" '[ "$(y ".
 check "review job: only a pull request from this repository that no bot started" \
   '[ "$(y ".jobs.review.if" | tr "\n" " " | tr -s " ")" = "github.event_name == '"'"'pull_request'"'"' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '"'"'[bot]'"'"') " ]'
 check "post job: no secret reaches it" '! y ".jobs.post" | grep -q "secrets\."'
+check "event job: any event but a pull request fails the run, with no permission and no secret" \
+  '[ "$(y ".jobs.event.if")" = "github.event_name != '"'"'pull_request'"'"'" ] && [ "$(y ".jobs.event.permissions | length")" = 0 ] && ! y ".jobs.event" | grep -q "secrets\." && y ".jobs.event.steps[0].run" | grep -q "^exit 1$"'
 
 env_of() { y ".jobs.$1.steps[] | select(.name == \"$2\") | .env.$3"; }
 check "Check the inputs: gets devin-version through env" '[ "$(env_of review "Check the inputs" DEVIN_VERSION)" = "\${{ inputs.devin-version }}" ]'

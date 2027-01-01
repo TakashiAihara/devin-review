@@ -31,9 +31,23 @@ permissions:
   contents: read
 
 jobs:
+  # A caller left on a schedule or a dispatch would otherwise get skipped jobs and a green run.
+  event:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Refuse the event
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "::error::devin-review reviews pull requests only; this run was started by $EVENT"
+          exit 1
   review:
     # pull_request only: a pull_request_target caller would run this with the secret on a fork's
-    # PR. Fork PRs and runs started by Dependabot get no secrets, so they could only fail.
+    # PR. Fork PRs and runs started by Dependabot get no secrets, so they could only fail. Other
+    # bots are left out too: a review of each push an automation makes costs a Devin run.
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -342,13 +356,14 @@ jobs:
             -e XDG_DATA_HOME=/devin-home/.local/share \
             -w /repo \
             "$image" bash -c "$inner" bash "$MODEL" "$DEVIN_VERSION" "$(id -u)" "$(id -g)"
-      # A reply of [] from a run that never read the diff would look like a change with no problem.
+      # A reply of [] from a run that never read the diff, or read only its first part, would look
+      # like a change with no problem.
       - name: Check that the diff was read
         shell: bash
         run: |
           # -I: the working directory is the checkout, and a json.py in it would be imported.
           python3 -I - <<'EOF'
-          import json, os, pathlib, posixpath, sqlite3, subprocess, sys
+          import json, os, pathlib, posixpath, re, sqlite3, subprocess, sys
 
           def fail(message):
               print("::error::" + message)
@@ -368,7 +383,7 @@ jobs:
           except (sqlite3.Error, ValueError, TypeError):
               fail("Devin's session database could not be read; nothing is posted")
 
-          calls, answered = [], set()
+          calls, answered = [], {}
           for message in messages:
               for call in message.get("tool_calls") or []:
                   if call.get("name") != "read":
@@ -383,7 +398,7 @@ jobs:
                       pass
               content = message.get("content")
               if message.get("role") == "tool" and isinstance(content, str) and content.startswith("<file-view "):
-                  answered.add(message.get("tool_call_id"))
+                  answered[message.get("tool_call_id")] = content
           listed = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
           tracked = {"/repo/" + os.fsdecode(name) for name in listed.split(b"\0") if name}
           read = {path for call_id, path in calls if call_id in answered}
@@ -396,6 +411,24 @@ jobs:
           # A small change can be judged from its diff alone, so only the diff is required.
           if "/pr/pr.diff" not in read:
               fail("Devin did not read the diff; nothing is posted")
+          # A read returns a few hundred lines of a long diff, and says which in its opening tag.
+          spans, total = [], None
+          for call_id, path in calls:
+              if path != "/pr/pr.diff" or call_id not in answered:
+                  continue
+              tag = answered[call_id].split(">", 1)[0]
+              found = {key: re.search(fr'\b{key}="(\d+)"', tag) for key in ("start_line", "end_line", "total_lines")}
+              if not all(found.values()):
+                  fail("Devin's reads of the diff do not say which lines they returned; nothing is posted")
+              spans.append((int(found["start_line"].group(1)), int(found["end_line"].group(1))))
+              total = int(found["total_lines"].group(1))
+          covered = 0
+          for start, end in sorted(spans):
+              if start > covered + 1:
+                  break
+              covered = max(covered, end)
+          if covered < total:
+              fail(f"Devin read lines 1-{covered} of the diff's {total} and not the rest; nothing is posted")
           EOF
       - name: Read the findings
         shell: bash
@@ -449,6 +482,7 @@ jobs:
             done < <(jq -c '.[]' <<< "$findings") | jq -sc .
           )
           echo "$kept" > "$result"
+          echo "$(( $(jq length <<< "$findings") - $(jq length <<< "$kept") ))" > "$RUNNER_TEMP/devin-review/dropped"
           summary="$(jq length <<< "$findings") findings read, $(( $(jq length <<< "$findings") - $(jq length <<< "$kept") )) dropped, $(jq length <<< "$kept") kept"
           echo "$summary"
           # The log line scrolls away; a dropped finding is a path the model got wrong.
@@ -513,6 +547,7 @@ jobs:
           # The post job reads which lines the diff shows from the same file the review read.
           path: |
             ${{ runner.temp }}/devin-review/findings.json
+            ${{ runner.temp }}/devin-review/dropped
             ${{ runner.temp }}/devin-review/pr/pr.diff
           if-no-files-found: error
           retention-days: 7
@@ -554,9 +589,11 @@ jobs:
         shell: bash
         run: |
           diff="$RUNNER_TEMP/devin-review/pr/pr.diff"
-          for f in "$RUNNER_TEMP/devin-review/findings.json" "$diff"; do
+          for f in "$RUNNER_TEMP/devin-review/findings.json" "$diff" "$RUNNER_TEMP/devin-review/dropped"; do
             [ -f "$f" ] || { echo "::error::$f is not in the artifact"; exit 1; }
           done
+          dropped=$(cat "$RUNNER_TEMP/devin-review/dropped")
+          [[ "$dropped" =~ ^[0-9]+$ ]] || { echo "::error::the dropped count in the artifact is not a number"; exit 1; }
           # The model writes the text, and an @name in it would notify a stranger; code is not left
           # out, since telling it from prose takes a Markdown parser. A comment opener in it could
           # be read back as one of the markers below. Both can lengthen the text, so it is cut after
@@ -578,7 +615,7 @@ jobs:
           report() {
             echo "$1" >> "$GITHUB_STEP_SUMMARY"
             local id body
-            id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | {id, body, user: .user.login} | @json' \
+            id=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq '.[] | {id, body, user: .user.login} | @json' \
               | jq -rs --arg m "$status_marker" '[.[] | select(.user == "github-actions[bot]" and ((.body // "") | endswith($m))) | .id] | first // empty')
             body=$(jq -nc --arg b "$1"$'\n\n'"$status_marker" '{body: $b}')
             if [ -n "$id" ]; then
@@ -635,8 +672,8 @@ jobs:
           # filter, which takes no arguments.
           # The lines a review lists in its body are read from the JSON this step leaves on the
           # line before the marker, not from the list a person reads, which holds model text.
-          comments=$(gh api --paginate "repos/$REPO/pulls/$PR/comments" --jq '.[] | {path, line, body, user: .user.login, outdated: (has("position") and .position == null)} | @json')
-          reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[] | {body, user: .user.login} | @json')
+          comments=$(gh api --paginate "repos/$REPO/pulls/$PR/comments?per_page=100" --jq '.[] | {path, line, body, user: .user.login, outdated: (has("position") and .position == null)} | @json')
+          reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[] | {body, user: .user.login} | @json')
           existing_json=$(jq -sc --arg marker "$marker" '
             map(
               select(.user == "github-actions[bot]" and ((.body // "") | endswith($marker)))
@@ -684,29 +721,37 @@ jobs:
             # Many findings can exceed the limit for one body even though each fits. Only the
             # findings a body shows are recorded as said: one left out is posted on a later push,
             # when the ones shown are skipped. The keys count toward the limit, as they are in the
-            # body too. The first finding is always shown, cut if it has to be, so a long one
-            # cannot hold back the rest for good.
+            # body too, and the budget leaves room for the title, the headings and the marker. Each
+            # finding adds a line break to the list and a comma to the keys. The first finding is
+            # always shown, cut if it has to be, so a long one cannot hold back the rest for good.
             | def pack($budget; $first): reduce .[] as $f ({shown: [], len: 0};
-                (($f | item | length) + ([$f.path, $f.line] | tojson | length) + 1) as $n
+                (($f | item | length) + ([$f.path, $f.line] | tojson | length) + 2) as $n
                 | if ($first and (.shown | length) == 0) or .len + $n <= $budget then .shown += [$f] | .len += $n else . end);
               def fit: if length > 60000 then .[:60000] + "\n(以下省略)" else . end;
               def section($h; $s): if ($s | length) == 0 then "" else "\n\n" + $h + ":\n" + ($s | map(item) | join("\n")) end;
-              def later($n): if $n == 0 then "" else "\n\n本文に収まらなかった " + ($n | tostring) + " 件は次の push で載せる" end;
+              def later($n): if $n == 0 then "" else "\n\n本文に収まらなかった " + ($n | tostring) + " 件は、次に push されたときのレビューで載せる" end;
               def keys($k): "\n\n<!-- devin-review-keys " + ($k | tojson) + " -->\n" + $marker;
-              ($offdiff | pack(60000; true)) as $off
-            | ($inline | pack(60000 - $off.len; ($off.shown | length) == 0)) as $ref
-            | ($off.shown | map([.path, .line])) as $offkeys
+              # A line is recorded only when every finding on it is shown: one left out on the
+              # same line would otherwise be skipped as said.
+              def said($all; $shown): ($all | map(key) | group_by(.) | map({key: .[0], value: length}) | from_entries) as $n
+                | $shown | map(key) | group_by(.) | map(select(length == $n[.[0]]) | .[0] | fromjson);
+              (60000 - ($title | length) - 200) as $budget
+            | ($offdiff | pack($budget; true)) as $off
+            | ($inline | pack($budget - $off.len; ($off.shown | length) == 0)) as $ref
+            | said($offdiff; $off.shown) as $offkeys
             | (($title + section("diff の外の行への指摘"; $off.shown) | fit) + later(($offdiff | length) - ($off.shown | length))
                 + keys({listed: $offkeys})) as $body
             | (($title + section("diff の外の行への指摘"; $off.shown) + section("GitHub が行コメントを受け付けなかった指摘"; $ref.shown)
                 | fit) + later(($offdiff | length) + ($inline | length) - ($off.shown | length) - ($ref.shown | length))
-                + keys({listed: $offkeys, refused: ($ref.shown | map([.path, .line]))})) as $fallback_body
+                + keys({listed: $offkeys, refused: said($inline; $ref.shown)})) as $fallback_body
             | {
                 total: ($reply_data.findings | length),
                 remaining: ($remaining | length),
                 inline: ($inline | length),
                 offdiff: ($offdiff | length),
                 repeated: (($reply_data.findings | length) - ($remaining | length)),
+                offshown: ($off.shown | length),
+                bodyshown: (($off.shown | length) + ($ref.shown | length)),
                 payload: {
                   commit_id: $head,
                   event: "COMMENT",
@@ -730,11 +775,17 @@ jobs:
               }
           ')
 
-          IFS=$'\t' read -r total remaining_count inline_count offdiff_count repeated_count <<< "$(jq -r '[.total, .remaining, .inline, .offdiff, .repeated] | @tsv' <<< "$analysis")"
-          if [ "$total" = 0 ]; then
+          IFS=$'\t' read -r total remaining_count inline_count offdiff_count repeated_count offshown_count bodyshown_count <<< "$(jq -r '[.total, .remaining, .inline, .offdiff, .repeated, .offshown, .bodyshown] | @tsv' <<< "$analysis")"
+          # Findings on a path the head does not track were dropped before this job; a status of
+          # 指摘なし after dropping them would hide that the model did report something.
+          dropped_note=
+          [ "$dropped" = 0 ] || dropped_note=" / head に無い path で捨てた $dropped 件"
+          if [ "$total" = 0 ] && [ "$dropped" = 0 ]; then
             summary="${HEAD_SHA:0:7} $MODEL 指摘なし"
           else
-            summary="${HEAD_SHA:0:7} $MODEL 行コメント $inline_count 件 / diff の外 $offdiff_count 件 / 既出で省略 $repeated_count 件"
+            summary="${HEAD_SHA:0:7} $MODEL 行コメント $inline_count 件 / diff の外 $offshown_count 件 / 既出で省略 $repeated_count 件"
+            [ "$offshown_count" = "$offdiff_count" ] || summary+=" / 本文に収まらず次回に回した $((offdiff_count - offshown_count)) 件"
+            summary+="$dropped_note"
           fi
 
           [ "$remaining_count" != 0 ] || { report "$summary"; exit 0; }
@@ -742,7 +793,8 @@ jobs:
           payload=$(jq -c '.payload' <<< "$analysis")
           fallback=$(jq -c '.fallback' <<< "$analysis")
           err=$(mktemp)
-          if ! printf '%s' "$payload" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input - 2> "$err"; then
+          trap 'rm -f "$err"' EXIT
+          if ! printf '%s' "$payload" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input - 2> "$err" > /dev/null; then
             cat "$err" >&2
             # Only a refusal is answered with a second post: after any other failure the first
             # review may have been posted. gh prints the status of a refused request as
@@ -750,7 +802,9 @@ jobs:
             # With no inline comment in it, a second post would be the same review.
             grep -q 'HTTP 422' "$err" && [ "$inline_count" != 0 ] || exit 1
             echo "::warning::GitHub refused the inline comments; the findings go in the review body instead."
-            printf '%s' "$fallback" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input -
-            summary="${HEAD_SHA:0:7} $MODEL GitHub が行コメントを受け付けず、$remaining_count 件を review の本文に並べた"
+            printf '%s' "$fallback" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input - > /dev/null
+            summary="${HEAD_SHA:0:7} $MODEL GitHub が行コメントを受け付けず、$bodyshown_count 件を review の本文に並べた"
+            [ "$bodyshown_count" = "$remaining_count" ] || summary+=" / 本文に収まらず次回に回した $((remaining_count - bodyshown_count)) 件"
+            summary+="$dropped_note"
           fi
           report "$summary"

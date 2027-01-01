@@ -21,10 +21,13 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
+# gh sends nothing from stdin without --input -, so a write without it is refused as GitHub would.
+case "$method" in POST|PATCH) [ "$input" = - ] || [ -f "$input" ] || { echo "gh: no body (HTTP 422)" >&2; exit 1; } ;; esac
 # The status comment is kept apart from the reviews: created through the issue's comments,
 # rewritten through the comment's own id.
 case "$method $args" in
   "POST "*issues/7/comments*|"PATCH "*issues/comments/*)
+    [ -z "${STATUS_FAIL:-}" ] || { echo "gh: refused (HTTP 403)" >&2; exit 1; }
     cat > "$FAKE/status.json"
     echo "$args" > "$FAKE/status_call"
     exit 0 ;;
@@ -91,6 +94,7 @@ run_step() {
   printf '%s' "${3:-[]}" > "$FAKE/reviews.json"
   printf '%s' "${4:-}" > "$FAKE/post_rc"
   printf '%s' "${5:-[]}" > "$FAKE/issue_comments.json"
+  echo "${DROPPED:-0}" > "$in/dropped"
   go
 }
 go() {
@@ -127,7 +131,7 @@ check "findings: exits 0" '[ "$rc" = 0 ]'
 check "findings: one review posted" '[ "$posts" = 1 ]'
 check "findings: existing comments are read from the PR" 'grep -q "repos/o/r/pulls/7/comments" "$FAKE/calls"'
 check "findings: both lists are read through every page" \
-  '[ "$(grep -c "^api'$'\t''--paginate'$'\t''repos/o/r/pulls/7/\(comments\|reviews\)'$'\t''--jq" "$FAKE/calls")" = 2 ]'
+  '[ "$(grep -c "^api'$'\t''--paginate'$'\t''repos/o/r/pulls/7/\(comments\|reviews\)?per_page=100'$'\t''--jq" "$FAKE/calls")" = 2 ]'
 check "findings: the review is posted to the PR" 'grep -q "POST'$'\t''repos/o/r/pulls/7/reviews'$'\t''" "$FAKE/calls"'
 check "findings: review is a comment on the event head" 'payload 1 ".commit_id == \"abc123def\" and .event == \"COMMENT\""'
 check "findings: the one line in the diff becomes the one inline comment" \
@@ -204,7 +208,7 @@ run_step '[]' '[]' '[]' '' '[{"id":66,"user":{"login":"someone"},"body":"copied\
   {"id":88,"user":{"login":"github-actions[bot]"},"body":null}]'
 check "status exists: this model's own comment is rewritten, not another account's or another model's" \
   'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && jq -e ".body | startswith(\"abc123d prov/model-x 指摘なし\")" "$FAKE/status.json" > /dev/null'
-check "status exists: the conversation is read through every page" 'grep -q "^api'$'\t''--paginate'$'\t''repos/o/r/issues/7/comments'$'\t''" "$FAKE/calls"'
+check "status exists: the conversation is read through every page" 'grep -q "^api'$'\t''--paginate'$'\t''repos/o/r/issues/7/comments?per_page=100'$'\t''" "$FAKE/calls"'
 
 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[]' '[]' $'422\n'
 check "refused inline: exits 0 after a second post" '[ "$rc" = 0 ] && [ "$posts" = 2 ]'
@@ -249,7 +253,7 @@ long=$(head -c 60000 /dev/zero | tr '\0' '@')
 run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 13, body: $b}, {path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')"
 check "text that grows past the limit: every body is cut under 65536 characters and keeps its marker" \
   '[ "$rc" = 0 ] && payload 1 "[.body, .comments[].body] | all((length < 65536) and endswith(\"$mine\") and contains(\"(以下省略)\"))"'
-check "text that grows past the limit: only the line the body shows is recorded" 'payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\") and contains(\"本文に収まらなかった 1 件は次の push で載せる\")"'
+check "text that grows past the limit: only the line the body shows is recorded" 'payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\") and contains(\"本文に収まらなかった 1 件は、次に push されたときのレビューで載せる\")"'
 cut_review=$(jq -c --argjson u '{"login":"github-actions[bot]"}' '{user: $u, body}' "$FAKE/payload.1.json")
 run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')" '[]' "[$cut_review]"
 check "next push after a cut body: the finding left out is posted, the one shown is not" \
@@ -258,7 +262,46 @@ check "next push after a cut body: the finding left out is posted, the one shown
 many=$(jq -nc '[range(1; 2001) | {path: "src/a.txt", line: (1000 + .), body: "short"}]')
 run_step "$many"
 check "many short findings: the body with its keys stays under 65536 characters" \
-  '[ "$rc" = 0 ] && payload 1 "(.body | length) < 65536 and (.body | contains(\"次の push で載せる\"))"'
+  '[ "$rc" = 0 ] && payload 1 "(.body | length) < 65536 and (.body | contains(\"次に push されたときのレビューで載せる\"))"'
+
+# all_shown <n>: every line the n-th posted body records as said has its place in the text above the keys.
+all_shown() {
+  payload "$1" '(.body | split("\n<!-- devin-review-keys ")[0]) as $text
+    | (.body | capture("devin-review-keys (?<k>.*) -->").k | fromjson) as $k
+    | [($k.listed // [])[], ($k.refused // [])[]] | all(("`" + .[0] + ":" + (.[1] | tostring) + "`") as $p | $text | contains($p))'
+}
+# Two findings that fit a budget of 60000 counted without the title and the heading, while the
+# text with them runs 2 characters past the cut: the second would be recorded but cut. The
+# first item is 59929 characters (31 of list prefix and title, then the text).
+near=$(head -c 59898 /dev/zero | tr '\0' 'x')
+run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: "short"}]')"
+check "a first finding near the limit: the one after it is left for the next push, not recorded" \
+  '[ "$rc" = 0 ] && all_shown 1 && payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\")"'
+check "a first finding near the limit: the status counts the one left for the next push" \
+  'grep -qx "abc123d prov/model-x 行コメント 0 件 / diff の外 1 件 / 既出で省略 0 件 / 本文に収まらず次回に回した 1 件" "$work/summary.md"'
+check "many short findings: every line recorded is shown" 'run_step "$many" && all_shown 1'
+
+run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 7, body: $b}]')"
+check "two findings on one line, one left out: the line is not recorded" '[ "$rc" = 0 ] && payload 1 ".body | contains(\"{\\\"listed\\\":[]}\")"'
+
+run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 13, body: $b}, {path: "src/a.txt", line: 12, body: $b}]')" '[]' '[]' '422'
+check "refused, with more than one body can hold: only the finding shown is recorded as refused" \
+  '[ "$rc" = 0 ] && [ "$posts" = 2 ] && all_shown 2 && payload 2 ".body | contains(\"{\\\"listed\\\":[],\\\"refused\\\":[[\\\"src/a.txt\\\",13]]}\")"'
+check "refused, with more than one body can hold: the status counts what the body shows" \
+  'grep -qx "abc123d prov/model-x GitHub が行コメントを受け付けず、1 件を review の本文に並べた / 本文に収まらず次回に回した 1 件" "$work/summary.md"'
+
+DROPPED=2 run_step '[]'
+check "every finding dropped for its path: the status does not say 指摘なし, and no review is posted" \
+  '[ "$rc" = 0 ] && [ "$posts" = 0 ] && [ "$(jq -r .body "$FAKE/status.json" | head -n 1)" = "abc123d prov/model-x 行コメント 0 件 / diff の外 0 件 / 既出で省略 0 件 / head に無い path で捨てた 2 件" ]'
+DROPPED=x run_step '[]'
+check "a dropped count that is not a number: fails" '[ "$rc" = 1 ] && grep -q "^::error::the dropped count" "$work/step.out"'
+
+run_step '[{"path": "src/a.txt", "line": 13, "title": "ask &#64;one", "body": "and &#x40;two, &#064;three, &commat;four"}]'
+check "text: @ written as an entity notifies no one either" \
+  '[ "$rc" = 0 ] && [ "$(jq -r ".comments[0].body | split(\"\n\n\")[0:2] | join(\" \")" "$FAKE/payload.1.json")" = "**[low] ask @${z}one** and @${z}two, @${z}three, @${z}four" ]'
+
+STATUS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
+check "the status comment cannot be written: the job fails after the review is posted" '[ "$rc" != 0 ] && [ "$posts" = 1 ]'
 
 rm "$in/pr/pr.diff"
 go
