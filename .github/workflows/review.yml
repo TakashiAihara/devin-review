@@ -447,30 +447,15 @@ jobs:
           numbers = (base / "diffstat").read_text().split() + (base / "home/out/run").read_text().split()
           stats = dict(zip(names, map(int, numbers), strict=True), files_read=count, files_tracked=len(tracked))
           (base / "stats.json").write_text(json.dumps(stats) + "\n")
-          # TEMPORARY, removed in the next commit: names only, no values, of anything about tokens.
-          import collections, re
-          names_seen = collections.Counter()
-          def keys(v, at):
-              if isinstance(v, dict):
-                  for k, x in v.items():
-                      path = f"{at}.{k}" if re.fullmatch(r"[A-Za-z_]{1,40}", k) else f"{at}.?"
-                      if re.search("token|cost|usage|acu|credit", k, re.I): names_seen[f"{path} ({type(x).__name__})"] += 1
-                      keys(x, path)
-              elif isinstance(v, list):
-                  for x in v: keys(x, at + "[]")
+          # TEMPORARY, removed in the next commit: how the token counts of one run relate.
           probe = sqlite3.connect(next((base / "home").rglob("sessions.db")).resolve().as_uri() + "?mode=ro", uri=True)
-          for (t,) in probe.execute("select name from sqlite_master where type='table'").fetchall():
-              cols = [c[1] for c in probe.execute(f'pragma table_info("{t}")')]
-              print("probe table", t, cols)
-              for row in probe.execute(f'select * from "{t}"'):
-                  for c, v in zip(cols, row):
-                      if isinstance(v, str) and v[:1] in "{[":
-                          try: keys(json.loads(v), f"{t}.{c}")
-                          except ValueError: pass
-          for name, n in sorted(names_seen.items()): print("probe key", n, name)
-          for f in (base / "home").rglob("*.log"):
-              for name, n in collections.Counter(re.findall(r"\b[a-z_]*(?:tokens|usage|cost)[a-z_]*\b(?=[\"=: ]+[0-9])", f.read_text(errors="replace"))).items():
-                  print("probe log", f.name, n, name)
+          for (sid, raw) in probe.execute("select row_number() over (), metadata from sessions"):
+              meta = json.loads(raw or "{}")
+              print("probe session", sid, meta.get("total_acu_cost"), meta.get("total_credit_cost"))
+          for (row, raw) in probe.execute("select row_id, chat_message from message_nodes order by row_id"):
+              m = (json.loads(raw).get("metadata") or {}).get("metrics")
+              if m:
+                  print("probe message", row, *(f"{k}={m.get(k)}" for k in ("input_tokens", "cache_read_tokens", "cache_creation_tokens", "context_input_tokens", "output_tokens")))
           EOF
       - name: Read the findings
         shell: bash
