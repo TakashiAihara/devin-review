@@ -469,7 +469,7 @@ jobs:
                   print("probe", node, parent, at, m.get("role")); continue
               flat = {"." + k: v for k, v in m.items() if k != "metadata"} | {"metadata." + k: v for k, v in meta.items()}
               ids = {k: short(v) for k, v in flat.items() if "id" in k.lower().split(".")[-1]}
-              print("probe", node, parent, at, "assistant calls", len(m.get("tool_calls") or []), "ids", ids, "outer", sorted(json.loads(outer or "{}")))
+              print("probe", node, parent, at, "assistant calls", len(m.get("tool_calls") or []), "ids", ids, "outer", sorted((json.loads(outer) if outer else None) or {}), "tokens", (meta.get("metrics") or {}).get("output_tokens"), "text", len(str(m.get("content") or "")))
               if last: print("probe   differs from the one before in", sorted(k for k in flat.keys() | last.keys() if flat.get(k) != last.get(k)))
               else: print("probe   keys", sorted(flat))
               last = flat
