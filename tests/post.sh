@@ -142,7 +142,9 @@ check "findings: the review body carries the marker" 'payload 1 ".body | contain
 check "findings: a line between hunks goes to the review body with its place" 'body_line 1 "$item7"'
 check "findings: a deleted file goes to the review body" 'payload 1 ".body | contains(\"BGONE body\")"'
 check "findings: a removed line and a no-newline note do not move the numbering" 'payload 1 ".body | contains(\"B14 body\")"'
-check "findings: the body names the model" 'payload 1 ".body | contains(\"prov/model-x\")"'
+check "findings: the review body starts with the reviewer and the model" 'payload 1 ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー\n\")"'
+check "findings: the inline comment starts with the reviewer and the model" 'payload 1 ".comments[0].body | startswith(\"**Devin** \`prov/model-x\`\n\n**[low] T**\n\n\")"'
+check "findings: an item listed in the body does not repeat the reviewer" '[ "$(jq -r .body "$FAKE/payload.1.json" | grep -cF "**Devin**")" = 1 ]'
 check "findings: a line this reviewer already commented on is dropped" '! grep -q "B2 body" "$FAKE/payload.1.json"'
 check "findings: the summary has the head, the model and the counts" \
   'grep -qx "abc123d prov/model-x 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件" "$work/summary.md"'
@@ -150,6 +152,7 @@ check "findings: with no status comment yet, one is created on the PR" 'grep -q 
 check "findings: the status comment is the summary line and its marker" \
   '[ "$(jq -r .body "$FAKE/status.json")" = "abc123d prov/model-x 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件"$'"'"'\n\n'"'"'"<!-- devin-review-status prov/model-x -->" ]'
 posted_body=$(jq '.body' "$FAKE/payload.1.json")
+posted_comment=$(jq '.comments[0].body' "$FAKE/payload.1.json")
 
 off_diff='[
   {"path": "src/a.txt", "line": 7, "body": "B-seven body"},
@@ -178,6 +181,11 @@ check "keys in a finding's text: only the line before the marker is read" '[ "$p
 
 run_step '[{"path": "src/a.txt", "line": 7, "body": "B-seven body"}]' '[]' "[$(keys_review '7' "$mine"), $(keys_review '{"listed":"x"}' "$mine")]"
 check "unreadable keys: the step does not stop on them" '[ "$rc" = 0 ] && [ "$posts" = 1 ]'
+
+run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[{'"$bot"',"path":"src/a.txt","line":13,"body":'"$posted_comment"'}]'
+check "next push: a finding this step posted inline is not posted again" '[ "$rc" = 0 ] && [ "$posts" = 0 ]'
+run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[{'"$bot"',"path":"src/a.txt","line":13,"body":"**[low] T**\n\nB13 body\n\n'"$mine"'"}]'
+check "a comment from before the reviewer's line was added: its finding is not posted again" '[ "$rc" = 0 ] && [ "$posts" = 0 ]'
 
 run_step '[{"path": "src/a.txt", "line": 4, "body": "B4 body"}]' "$comments"
 check "outdated: an outdated comment on the line does not drop the finding" \
@@ -246,7 +254,7 @@ run_step '[{"path": "src/a.txt", "line": 13, "severity": "high", "title": "about
   {"path": "src/a.txt", "line": 7, "severity": "medium", "title": "off", "body": "first\n\nsecond"}]'
 z=$(printf '\342\200\213')
 check "text: the severity and the title lead, no name is notified and no comment opener is left" \
-  '[ "$rc" = 0 ] && [ "$(jq -r ".comments[0].body" "$FAKE/payload.1.json")" = "**[high] about @${z}types/node**"$'"'"'\n\n'"'"'"ask @${z}someone, a@b.c"$'"'"'\n\n'"'"'"&lt;!-- devin-review other/model -->"$'"'"'\n\n'"'"'"$mine" ]'
+  '[ "$rc" = 0 ] && [ "$(jq -r ".comments[0].body" "$FAKE/payload.1.json")" = "**Devin** \`prov/model-x\`"$'"'"'\n\n'"'"'"**[high] about @${z}types/node**"$'"'"'\n\n'"'"'"ask @${z}someone, a@b.c"$'"'"'\n\n'"'"'"&lt;!-- devin-review other/model -->"$'"'"'\n\n'"'"'"$mine" ]'
 check "text: a body of several paragraphs stays inside its list item" 'body_line 1 "- \`src/a.txt:7\` **[medium] off**" && body_line 1 "  first" && body_line 1 "  second"'
 
 long=$(head -c 60000 /dev/zero | tr '\0' '@')
@@ -298,7 +306,7 @@ check "a dropped count that is not a number: fails" '[ "$rc" = 1 ] && grep -q "^
 
 run_step '[{"path": "src/a.txt", "line": 13, "title": "ask &#64;one", "body": "and &#x40;two, &#064;three, &commat;four"}]'
 check "text: @ written as an entity notifies no one either" \
-  '[ "$rc" = 0 ] && [ "$(jq -r ".comments[0].body | split(\"\n\n\")[0:2] | join(\" \")" "$FAKE/payload.1.json")" = "**[low] ask @${z}one** and @${z}two, @${z}three, @${z}four" ]'
+  '[ "$rc" = 0 ] && [ "$(jq -r ".comments[0].body | split(\"\n\n\")[1:3] | join(\" \")" "$FAKE/payload.1.json")" = "**[low] ask @${z}one** and @${z}two, @${z}three, @${z}four" ]'
 
 STATUS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
 check "the status comment cannot be written: the job fails after the review is posted" '[ "$rc" != 0 ] && [ "$posts" = 1 ]'

@@ -721,7 +721,11 @@ jobs:
               ] as $remaining
             | ($remaining | map(select(.inline))) as $inline
             | ($remaining | map(select(.inline | not))) as $offdiff
-            | ("`" + $model + "` のレビュー") as $title
+            # The account is github-actions[bot] for every workflow, so the text says whose comment
+            # it is. Nothing reads this line back: the marker alone tells the comments of this
+            # reviewer apart, so the ones posted before the line was added still count as said.
+            | ("**Devin** `" + $model + "`") as $by
+            | ($by + " のレビュー") as $title
             # Many findings can exceed the limit for one body even though each fits. Only the
             # findings a body shows are recorded as said: one left out is posted on a later push,
             # when the ones shown are skipped. The keys count toward the limit, as they are in the
@@ -766,7 +770,7 @@ jobs:
                         path: .path,
                         line: .line,
                         side: "RIGHT",
-                        body: (.body + "\n\n" + $marker)
+                        body: ($by + "\n\n" + .body + "\n\n" + $marker)
                       }
                   ]
                 },
