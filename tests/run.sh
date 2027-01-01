@@ -113,11 +113,11 @@ check "an empty reply with exit 0 and no known message: the error says there was
 
 run_step $'0|Error: Authentication failed: that API key was rejected by the Windsurf API server: Service key has expired\n0||[]\n'
 check "a revoked key with exit 0: not retried, the step fails and names the key" \
-  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token" "$work/step.out" && ! grep -q "without a reply" "$work/step.out"'
+  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the token in DEVIN_API_PAT (or DEVIN_API_KEY, its old name): revoked, expired or not a Devin personal access token" "$work/step.out" && ! grep -q "without a reply" "$work/step.out"'
 
 run_step $'1|Model list unavailable (could not fetch model configs from server)\n0||[]\n'
 check "an unknown key with exit 1: not retried, the step fails with 1 and names the key" \
-  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token" "$work/step.out"'
+  '[ "$rc" = 1 ] && [ "$devin_n" = 1 ] && grep -qx "::error::Devin refused the token in DEVIN_API_PAT (or DEVIN_API_KEY, its old name): revoked, expired or not a Devin personal access token" "$work/step.out"'
 
 run_step $'2|boom\n0||[]\n'
 check "another failure: not retried, the step fails with Devin's exit code" '[ "$rc" = 2 ] && [ "$devin_n" = 1 ]'
@@ -155,7 +155,7 @@ run_step $'7|boom|partial\n'
 check "exit 7 with a reply: fails with 7, the only error names the exit code" '[ "$rc" = 7 ] && [ "$(grep "::error::" "$work/step.out")" = "::error::Devin failed with exit code 7" ]'
 run_step $'7|Authentication failed|partial\n'
 check "exit 7 with a reply and a refused key: fails with 7 and names the key" \
-  '[ "$rc" = 7 ] && grep -q "^::error::Devin refused the key in DEVIN_API_KEY" "$work/step.out"'
+  '[ "$rc" = 7 ] && grep -q "^::error::Devin refused the token in DEVIN_API_PAT (or DEVIN_API_KEY, its old name)" "$work/step.out"'
 
 for code in 124 137; do
   ended="::error::Devin timed out after 25 minutes"

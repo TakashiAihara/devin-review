@@ -30,13 +30,18 @@ check "Post the review: gets the head, the pull request and the model through en
   '[ "$(env_of post "Post the review" HEAD_SHA)" = "\${{ github.event.pull_request.head.sha }}" ] && [ "$(env_of post "Post the review" PR)" = "\${{ github.event.pull_request.number }}" ] && [ "$(env_of post "Post the review" MODEL)" = "\${{ inputs.model }}" ]'
 
 for step in "Check the inputs" "Write the Devin home" "Collect the logs"; do
-  check "$step: gets both secrets through env" \
-    '[ "$(env_of review "$step" DEVIN_API_KEY)" = "\${{ secrets.DEVIN_API_KEY }}" ] && [ "$(env_of review "$step" OTEL_AUTHORIZATION)" = "\${{ secrets.OTEL_AUTHORIZATION }}" ]'
+  check "$step: gets both secrets through env, the Devin token under its old name when the new one is empty" \
+    '[ "$(env_of review "$step" DEVIN_API_PAT)" = "\${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}" ] && [ "$(env_of review "$step" OTEL_AUTHORIZATION)" = "\${{ secrets.OTEL_AUTHORIZATION }}" ]'
 done
 for step in "Check the inputs" "Write the Devin home" "Collect the logs"; do
   check "$step: gets the endpoint through env" '[ "$(env_of review "$step" OTEL_LOGS_ENDPOINT)" = "\${{ inputs.otel-logs-endpoint }}" ]'
 done
 check "Write the Devin home: gets the repository through env" '[ "$(env_of review "Write the Devin home" REPO)" = "\${{ github.repository }}" ]'
+
+check "the call accepts the Devin token under both names and requires neither" \
+  '[ "$(y ".on.workflow_call.secrets.DEVIN_API_PAT.required")" = false ] && [ "$(y ".on.workflow_call.secrets.DEVIN_API_KEY.required")" = false ]'
+check "devin-review.yml: passes the Devin token registered under either name" \
+  '[ "$(yq ".jobs.review.secrets.DEVIN_API_PAT" "$root/.github/workflows/devin-review.yml")" = "\${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}" ]'
 
 names=$(y '.jobs.review.steps[].name | select(. != null)' | tr '\n' ',')
 check "review job: the head is checked out before the export, and the export is made before Devin runs" \
@@ -49,7 +54,7 @@ check "test.yml: every test script runs" \
   '[ "$(ls "$root"/tests/*.sh | grep -v "/lib.sh$" | xargs -n1 basename | LC_ALL=C sort | tr "\n" " ")" = "$(grep -o "bash tests/[a-z]*.sh" "$root/.github/workflows/test.yml" | sed "s#bash tests/##" | LC_ALL=C sort | tr "\n" " ")" ]'
 
 # lib.sh runs in a fresh bash that inherits the variables a runner exports.
-left=$(RUNNER_TEMP=a GITHUB_WORKSPACE=b GITHUB_OUTPUT=c GITHUB_STEP_SUMMARY=d DEVIN_API_KEY=e OTEL_LOGS_ENDPOINT=f OTEL_AUTHORIZATION=g bash -c '. "$1"; echo "[${RUNNER_TEMP-}${GITHUB_WORKSPACE-}${GITHUB_OUTPUT-}${GITHUB_STEP_SUMMARY-}${DEVIN_API_KEY-}${OTEL_LOGS_ENDPOINT-}${OTEL_AUTHORIZATION-}]"' _ "$root/tests/lib.sh")
+left=$(RUNNER_TEMP=a GITHUB_WORKSPACE=b GITHUB_OUTPUT=c GITHUB_STEP_SUMMARY=d DEVIN_API_PAT=e DEVIN_API_KEY=h OTEL_LOGS_ENDPOINT=f OTEL_AUTHORIZATION=g bash -c '. "$1"; echo "[${RUNNER_TEMP-}${GITHUB_WORKSPACE-}${GITHUB_OUTPUT-}${GITHUB_STEP_SUMMARY-}${DEVIN_API_PAT-}${DEVIN_API_KEY-}${OTEL_LOGS_ENDPOINT-}${OTEL_AUTHORIZATION-}]"' _ "$root/tests/lib.sh")
 check "lib.sh: the runner variables a parent exports are not inherited by the steps" '[ "$left" = "[]" ]'
 
 finish

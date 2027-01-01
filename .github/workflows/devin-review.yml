@@ -18,4 +18,5 @@ jobs:
     with:
       model: swe-2-flash-max
     secrets:
-      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+      # The old name too, until the secret is registered under the new one.
+      DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}

@@ -13,7 +13,7 @@ run_home() {
   (umask 077; mkdir -p "$home")
   [ -z "${2:-}" ] || printf '%s' "$2" > "$home/instructions.md"
   rc=0
-  RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" REPO_OWNER=some-owner REPO=some-owner/some-repo OTEL_LOGS_ENDPOINT="${3:-}" OTEL_AUTHORIZATION="${4:-}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  RUNNER_TEMP="$work/rt" DEVIN_API_PAT="$1" REPO_OWNER=some-owner REPO=some-owner/some-repo OTEL_LOGS_ENDPOINT="${3:-}" OTEL_AUTHORIZATION="${4:-}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 # Spaces, a tab and a CR sit inside the key too: every whitespace character goes.

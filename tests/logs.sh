@@ -25,7 +25,7 @@ run_step() {
 # go <the secret as the step gets it> [a directory to put first on PATH] [OTEL_AUTHORIZATION] [otel-logs-endpoint]
 go() {
   rc=0
-  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_KEY="$1" OTEL_AUTHORIZATION="${3:-}" OTEL_LOGS_ENDPOINT="${4-${3:+https://otel.example.com/v1/logs}}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  PATH="${2:+$2:}$PATH" RUNNER_TEMP="$work/rt" DEVIN_API_PAT="$1" OTEL_AUTHORIZATION="${3:-}" OTEL_LOGS_ENDPOINT="${4-${3:+https://otel.example.com/v1/logs}}" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 
 run_step
