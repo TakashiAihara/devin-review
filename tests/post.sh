@@ -255,6 +255,7 @@ thread() { jq -nc --argjson r "$1" --arg u "$2" --arg b "$3" '{isResolved: $r, c
 THREADS="[$(thread false github-actions "a $mine"),$(thread false github-actions "b $mine"),$(thread true github-actions "c $mine"),$(thread false github-actions "d <!-- devin-review other/model -->"),$(thread false someone "e $mine"),{\"isResolved\":false,\"comments\":{\"nodes\":[{\"body\":\"f\",\"author\":null}]}}]" run_step '[]'
 check "open threads: only this model's own comments that nobody resolved are counted" 'status_line "未解決の行コメント: 2 件 (このコメントを書いた時点)"'
 check "open threads: every page is read" 'grep -q "^api'$'\t''graphql'$'\t''--paginate'$'\t''" "$FAKE/calls"'
+check "open threads: the owner and the name are sent as text, so that a name of digits stays one" 'grep -q "'$'\t''-f'$'\t''owner=o'$'\t''-f'$'\t''name=r'$'\t''-F'$'\t''number=7" "$FAKE/calls"'
 run_step '[]'
 check "no thread: the number is 0" 'status_line "未解決の行コメント: 0 件 (このコメントを書いた時点)"'
 THREADS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'

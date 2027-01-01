@@ -673,8 +673,8 @@ jobs:
           # review that is already posted.
           open_threads() {
             local threads
-            # shellcheck disable=SC2016 # GraphQL variables, filled from the -F arguments
-            threads=$(gh api graphql --paginate -F owner="${REPO%%/*}" -F name="${REPO#*/}" -F number="$PR" -f query='
+            # shellcheck disable=SC2016 # GraphQL variables, filled from the -f and -F arguments
+            threads=$(gh api graphql --paginate -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$PR" -f query='
               query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) { pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $endCursor) {
