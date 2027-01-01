@@ -270,18 +270,22 @@ count
 check "files read: distinct answered reads of tracked files are counted, a, b and e" 'counted 3'
 check "stats.json: holds the counts, the size of the diff and how the run went" \
   '[ "$(jq -cS . "$work/rt/devin-review/stats.json")" = "{\"attempts\":2,\"diff_added\":40,\"diff_files\":3,\"diff_removed\":7,\"files_read\":3,\"files_tracked\":5,\"seconds\":95,\"tokens_cached\":null,\"tokens_input\":null,\"tokens_output\":null}" ]'
-# spent <metrics as JSON>: a reply with what the call to the model used.
-spent() { jq -nc --argjson m "$1" '{role: "assistant", content: "x", metadata: {metrics: $m}}'; }
+# spent <request id as JSON> <metrics as JSON>: a reply with what the call to the model used.
+spent() { jq -nc --argjson i "$1" --argjson m "$2" '{role: "assistant", content: "x", metadata: {request_id: $i, metrics: $m}}'; }
+read_spent() { read_of d /pr/pr.diff | jq -c --argjson i "$1" --argjson m "$2" '.metadata = {request_id: $i, metrics: $m}'; }
 tokens() { jq -c '[.tokens_input, .tokens_cached, .tokens_output]' "$work/rt/devin-review/stats.json"; }
-read_spent() { read_of d /pr/pr.diff | jq -c --argjson m "$1" '.metadata.metrics = $m'; }
-earlier=1 new_db "$(spent '{"input_tokens": 1000, "cache_read_tokens": 400, "output_tokens": 30}')" \
-  "$(read_spent '{"input_tokens": 200, "cache_read_tokens": 50, "output_tokens": 7}')" "$(result d "$whole")"
+first='{"input_tokens": 1000, "cache_read_tokens": 400, "output_tokens": 30}'
+second='{"input_tokens": 200, "cache_read_tokens": 50, "output_tokens": 7}'
+earlier=2 new_db "$(spent '"q1"' "$first")" "$(spent '"q1"' "$first")" "$(read_spent '"q2"' "$second")" "$(read_spent '"q2"' "$second")" "$(result d "$whole")"
 count
-check "tokens: added up over the calls of every attempt" '[ "$rc" = 0 ] && [ "$(tokens)" = "[1200,450,37]" ]'
-for m in 'null' '{"input_tokens": 1, "output_tokens": 2}' '{"input_tokens": 1.5, "cache_read_tokens": 0, "output_tokens": 2}' '{"input_tokens": "1", "cache_read_tokens": 0, "output_tokens": 2}'; do
-  new_db "$(spent '{"input_tokens": 1000, "cache_read_tokens": 400, "output_tokens": 30}')" "$(read_spent "$m")" "$(result d "$whole")"
+check "tokens: each call once, though its reply is in two rows, over every attempt" '[ "$rc" = 0 ] && [ "$(tokens)" = "[1200,450,37]" ]'
+new_db "$(spent '"q1"' "$second")" "$(read_spent '"q2"' "$second")" "$(result d "$whole")"
+count
+check "tokens: two calls that used the same are both counted" '[ "$(tokens)" = "[400,100,14]" ]'
+for m in '"q2" null' '"q2" {"input_tokens":1,"output_tokens":2}' '"q2" {"input_tokens":1.5,"cache_read_tokens":0,"output_tokens":2}' '"q2" {"input_tokens":"1","cache_read_tokens":0,"output_tokens":2}' 'null {"input_tokens":1,"cache_read_tokens":0,"output_tokens":2}'; do
+  new_db "$(spent '"q1"' "$first")" "$(read_spent "${m%% *}" "${m#* }")" "$(result d "$whole")"
   count
-  check "tokens: one call without a count ($m): none is given, and the run goes on" '[ "$rc" = 0 ] && [ "$(tokens)" = "[null,null,null]" ]'
+  check "tokens: one call without a count or an id ($m): none is given, and the run goes on" '[ "$rc" = 0 ] && [ "$(tokens)" = "[null,null,null]" ]'
 done
 
 wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")" "$(read_of w3 /pr/pr.diff)" "$(result w3 "$whole")"

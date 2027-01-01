@@ -446,33 +446,22 @@ jobs:
           names = ("diff_files", "diff_added", "diff_removed", "attempts", "seconds")
           numbers = (base / "diffstat").read_text().split() + (base / "home/out/run").read_text().split()
           stats = dict(zip(names, map(int, numbers), strict=True), files_read=count, files_tracked=len(tracked))
-          # Devin keeps the tokens of each call to the model next to its reply. The calls of every
-          # attempt are added up. null when one of them has no count, as another version of Devin may
-          # leave it: a sum of the others would pass for the whole.
+          # Devin keeps the tokens of each call to the model next to its reply, and stores a reply in
+          # two rows, so a call is told by its request_id. The calls of every attempt are added up.
+          # null when one of them has no count or no id, as another version of Devin may leave it: a
+          # sum of the others would pass for the whole. input_tokens leaves out the cached ones.
           fields = {"tokens_input": "input_tokens", "tokens_cached": "cache_read_tokens", "tokens_output": "output_tokens"}
           try:
               every = [json.loads(text) for (text,) in con.execute("SELECT chat_message FROM message_nodes")]
-              calls_made = [message["metadata"]["metrics"] for message in every if message["role"] == "assistant"]
-              tokens = {name: sum(operator.index(call[field]) for call in calls_made) for name, field in fields.items()}
+              replies = [message["metadata"] for message in every if message["role"] == "assistant"]
+              if not all(isinstance(reply["request_id"], str) for reply in replies):
+                  raise TypeError
+              used = {reply["request_id"]: reply["metrics"] for reply in replies}
+              tokens = {name: sum(operator.index(call[field]) for call in used.values()) for name, field in fields.items()}
           except (sqlite3.Error, ValueError, TypeError, KeyError):
               tokens = dict.fromkeys(fields)
           stats.update(tokens)
           (base / "stats.json").write_text(json.dumps(stats) + "\n")
-          # TEMPORARY, removed in the next commit: why each call is stored twice. Names and hashes only.
-          import hashlib
-          def short(v): return hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:6]
-          last = None
-          for node, parent, at, outer, raw in con.execute("SELECT node_id, parent_node_id, created_at, metadata, chat_message FROM message_nodes ORDER BY row_id"):
-              m = json.loads(raw)
-              meta = m.get("metadata") or {}
-              if m.get("role") != "assistant":
-                  print("probe", node, parent, at, m.get("role")); continue
-              flat = {"." + k: v for k, v in m.items() if k != "metadata"} | {"metadata." + k: v for k, v in meta.items()}
-              ids = {k: short(v) for k, v in flat.items() if "id" in k.lower().split(".")[-1]}
-              print("probe", node, parent, at, "assistant calls", len(m.get("tool_calls") or []), "ids", ids, "outer", sorted((json.loads(outer) if outer else None) or {}), "tokens", (meta.get("metrics") or {}).get("output_tokens"), "text", len(str(m.get("content") or "")))
-              if last: print("probe   differs from the one before in", sorted(k for k in flat.keys() | last.keys() if flat.get(k) != last.get(k)))
-              else: print("probe   keys", sorted(flat))
-              last = flat
           EOF
       - name: Read the findings
         shell: bash
@@ -725,7 +714,7 @@ jobs:
                   (["Devin が読んだファイル", "\($stats.files_read) / \($stats.files_tracked)"] | row),
                   (["Devin の実行時間", ($stats.seconds | time)] | row),
                   (if $stats.tokens_input == null then empty
-                    else ["トークン", "入力 \($stats.tokens_input | commas) (うちキャッシュ \($stats.tokens_cached | commas))、出力 \($stats.tokens_output | commas)"] | row end),
+                    else ["トークン", "入力 \($stats.tokens_input | commas) (ほかにキャッシュ \($stats.tokens_cached | commas))、出力 \($stats.tokens_output | commas)"] | row end),
                   (["やり直し", "\([$stats.attempts - 1, 0] | max) 回"] | row),
                   (["ログ", "[run \($run)](\($runs)\($run))"] | row),
                   "",

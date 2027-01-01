@@ -160,7 +160,7 @@ check "findings: the status comment starts with the reviewer, the commit and the
 check "findings: the status comment counts every finding by severity" 'status_line "| 件数 | 0 | 0 | 5 |"'
 check "findings: the status comment shows the size of the diff, the files read, the time and the retries" \
   'status_line "| 差分 | 3 ファイル、+40 / -7 行 |" && status_line "| Devin が読んだファイル | 12 / 340 |" && status_line "| Devin の実行時間 | 1 分 35 秒 |" && status_line "| やり直し | 1 回 |"'
-check "findings: the status comment shows the tokens, with commas" 'status_line "| トークン | 入力 1,234,567 (うちキャッシュ 1,100,200)、出力 890 |"'
+check "findings: the status comment shows the tokens, with commas" 'status_line "| トークン | 入力 1,234,567 (ほかにキャッシュ 1,100,200)、出力 890 |"'
 check "findings: the status comment links the run" 'status_line "| ログ | [run 900](https://gh.example/o/r/actions/runs/900) |"'
 check "findings: the first run is the only row of the history" \
   'status_line "| abc123d | 0 | 0 | 5 | 1 分 35 秒 | [run](https://gh.example/o/r/actions/runs/900) |" && status_line "<!-- devin-review-history [[\"abc123d\",0,0,5,95,\"900\"]] -->"'
