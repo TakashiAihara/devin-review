@@ -19,8 +19,12 @@ on:
         type: string
         default: ""
     secrets:
-      # Not required, so a missing secret reaches the first step's message instead of failing
-      # the call without naming it.
+      # A Devin personal access token. Not required, so a missing secret reaches the first step's
+      # message instead of failing the call without naming it.
+      DEVIN_API_PAT:
+        required: false
+      # The old name of DEVIN_API_PAT, read when that one is empty: callers written before the
+      # rename pass only this.
       DEVIN_API_KEY:
         required: false
       # The whole header value, for example "Bearer <token>".
@@ -70,14 +74,14 @@ jobs:
         id: inputs
         env:
           MODEL: ${{ inputs.model }}
-          DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}
           DEVIN_VERSION: ${{ inputs.devin-version }}
           OTEL_LOGS_ENDPOINT: ${{ inputs.otel-logs-endpoint }}
           OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
         shell: bash
         run: |
           [ -n "$MODEL" ] || { echo "::error::The model input is empty. Pass a Devin model name (see README)."; exit 1; }
-          [ -n "$DEVIN_API_KEY" ] || { echo "::error::The secret DEVIN_API_KEY is empty. Set it to a Devin personal access token (see README)."; exit 1; }
+          [ -n "$DEVIN_API_PAT" ] || { echo "::error::The secret DEVIN_API_PAT is empty, and so is DEVIN_API_KEY, its old name. Set DEVIN_API_PAT to a Devin personal access token (see README)."; exit 1; }
           # The version ends up in an npm command line.
           [[ "$DEVIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::devin-version must look like 3000.17.27, got '$DEVIN_VERSION'"; exit 1; }
           # Devin does not fail when its requests are refused, so a missing or malformed secret
@@ -187,7 +191,7 @@ jobs:
       - name: Write the Devin home
         id: home
         env:
-          DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}
           REPO_OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.repository }}
           OTEL_LOGS_ENDPOINT: ${{ inputs.otel-logs-endpoint }}
@@ -198,9 +202,9 @@ jobs:
           umask 077
           # Whitespace is what a pasted secret most often carries; anything else outside the
           # set would break the TOML line below.
-          key=$(printf '%s' "$DEVIN_API_KEY" | tr -d ' \t\r\n')
+          key=$(printf '%s' "$DEVIN_API_PAT" | tr -d ' \t\r\n')
           if [ -z "$key" ] || [ -n "$(printf '%s' "$key" | LC_ALL=C tr -d 'A-Za-z0-9_-')" ]; then
-            echo "::error::The secret DEVIN_API_KEY must hold a Devin personal access token: letters, digits, - and _ only, with no other character."
+            echo "::error::The secret DEVIN_API_PAT (or DEVIN_API_KEY, its old name) must hold a Devin personal access token: letters, digits, - and _ only, with no other character."
             exit 1
           fi
           # The trimmed key is what lands in files and logs, and it can differ from the registered
@@ -336,7 +340,7 @@ jobs:
           # 3000.17.27: "Authentication failed: ..." for a revoked token, "Model list unavailable"
           # for a key the server does not know), so a failed run names it here.
           if grep -qE 'Authentication failed|Model list unavailable' /devin-home/attempt.err; then
-            echo "::error::Devin refused the key in DEVIN_API_KEY: revoked, expired or not a Devin personal access token"
+            echo "::error::Devin refused the token in DEVIN_API_PAT (or DEVIN_API_KEY, its old name): revoked, expired or not a Devin personal access token"
           elif [ ! -s /devin-home/out/reply.md ]; then
             echo "::error::Devin ended without a reply after $attempt attempts"
           else
@@ -495,7 +499,7 @@ jobs:
         id: collect
         if: always() && steps.home.conclusion != 'skipped'
         env:
-          DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT || secrets.DEVIN_API_KEY }}
           OTEL_LOGS_ENDPOINT: ${{ inputs.otel-logs-endpoint }}
           OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
         shell: bash
@@ -513,7 +517,7 @@ jobs:
           # The same trimming as the credentials file, so the pattern is the key and not a
           # line break after it: grep -F reads each line of a pattern as its own, and an empty
           # one matches everything. With no usable key the home step wrote no credentials file.
-          key=$(printf '%s' "$DEVIN_API_KEY" | tr -d ' \t\r\n')
+          key=$(printf '%s' "$DEVIN_API_PAT" | tr -d ' \t\r\n')
           [ -n "$key" ] || { echo "No usable key; nothing to look for in the bundle"; exit 0; }
           patterns=("$key")
           # Without an endpoint the token never reached the home and its shape was not checked, so

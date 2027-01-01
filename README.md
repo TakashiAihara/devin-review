@@ -21,7 +21,7 @@ Up to commit `9b9b4cc` this workflow reviewed a whole repository on a schedule a
 
 ## Use
 
-1. Create a Devin personal access token and add it as the repository secret `DEVIN_API_KEY`. It carries your full permissions: create it with an expiry (see Security).
+1. Create a Devin personal access token and add it as the repository secret `DEVIN_API_PAT`. It carries your full permissions: create it with an expiry (see Security).
 2. Add `.github/workflows/devin-review.yml`:
 
 ```yaml
@@ -43,8 +43,10 @@ jobs:
     with:
       model: swe-2-flash-max
     secrets:
-      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+      DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT }}
 ```
+
+The secret was called `DEVIN_API_KEY` before. A caller that passes only that name still works; when both are passed, `DEVIN_API_PAT` is used. To rename it, register `DEVIN_API_PAT` first, then change the caller.
 
 If the repository had the scheduled `devin-review.yml` and it was disabled, GitHub keeps the file's workflow disabled after its content changes. Run `gh workflow enable devin-review.yml` once the new one is merged.
 
@@ -69,7 +71,7 @@ Devin can send its OpenTelemetry log events to an OTLP/HTTP endpoint of yours, f
       model: swe-2-flash-max
       otel-logs-endpoint: ${{ vars.OTEL_LOGS_ENDPOINT }}
     secrets:
-      DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+      DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT }}
       OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
 ```
 
