@@ -41,6 +41,7 @@ if [ "$method" = POST ]; then
   exit 1
 fi
 case "$args" in
+  "api graphql "*) [ -z "${THREADS_FAIL:-}" ] || { echo "gh: refused (HTTP 403)" >&2; exit 1; }; src="$FAKE/threads.json" ;;
   *pulls/7/reviews*) src="$FAKE/reviews.json" ;;
   *issues/7/comments*) src="$FAKE/issue_comments.json" ;;
   *) src="$FAKE/comments.json" ;;
@@ -95,15 +96,20 @@ run_step() {
   printf '%s' "${4:-}" > "$FAKE/post_rc"
   printf '%s' "${5:-[]}" > "$FAKE/issue_comments.json"
   echo "${DROPPED:-0}" > "$in/dropped"
+  printf '%s' "${STATS:-$stats}" > "$in/stats.json"
+  jq -nc --argjson nodes "${THREADS:-[]}" '{data: {repository: {pullRequest: {reviewThreads: {nodes: $nodes}}}}}' > "$FAKE/threads.json"
   go
 }
+stats='{"attempts":2,"diff_added":40,"diff_files":3,"diff_removed":7,"files_read":12,"files_tracked":340,"seconds":95}'
 go() {
   : > "$work/summary.md"
   rc=0
   PATH="$work/bin:$PATH" RUNNER_TEMP="$work/rt" GH_TOKEN=t REPO=o/r PR=7 HEAD_SHA=abc123def MODEL=prov/model-x \
-    GITHUB_STEP_SUMMARY="$work/summary.md" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+    GITHUB_SERVER_URL=https://gh.example GITHUB_RUN_ID="${RUN:-900}" GITHUB_STEP_SUMMARY="$work/summary.md" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
   posts=$(cat "$FAKE/posts")
 }
+# status_line <line>: the status comment has exactly this line.
+status_line() { jq -r .body "$FAKE/status.json" | grep -qxF -- "$1"; }
 payload() { jq -e "$2" "$FAKE/payload.$1.json" > /dev/null; }
 # body_line <n> <line>: the n-th posted review's body has exactly this line.
 body_line() { jq -r .body "$FAKE/payload.$1.json" | grep -qxF -- "$2"; }
@@ -149,8 +155,14 @@ check "findings: a line this reviewer already commented on is dropped" '! grep -
 check "findings: the summary has the head, the model and the counts" \
   'grep -qx "abc123d prov/model-x 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件" "$work/summary.md"'
 check "findings: with no status comment yet, one is created on the PR" 'grep -q "POST.*repos/o/r/issues/7/comments" "$FAKE/status_call"'
-check "findings: the status comment is the summary line and its marker" \
-  '[ "$(jq -r .body "$FAKE/status.json")" = "abc123d prov/model-x 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件"$'"'"'\n\n'"'"'"<!-- devin-review-status prov/model-x -->" ]'
+check "findings: the status comment starts with the reviewer, the commit and the result, and ends with its marker" \
+  'jq -e ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー (abc123d): 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件\n\") and endswith(\"\n<!-- devin-review-status prov/model-x -->\")" "$FAKE/status.json" > /dev/null'
+check "findings: the status comment counts every finding by severity" 'status_line "| 件数 | 0 | 0 | 5 |"'
+check "findings: the status comment shows the size of the diff, the files read, the time and the retries" \
+  'status_line "| 差分 | 3 ファイル、+40 / -7 行 |" && status_line "| Devin が読んだファイル | 12 / 340 |" && status_line "| Devin の実行時間 | 1 分 35 秒 |" && status_line "| やり直し | 1 回 |"'
+check "findings: the status comment links the run" 'status_line "| ログ | [run 900](https://gh.example/o/r/actions/runs/900) |"'
+check "findings: the first run is the only row of the history" \
+  'status_line "| abc123d | 0 | 0 | 5 | 1 分 35 秒 | [run](https://gh.example/o/r/actions/runs/900) |" && status_line "<!-- devin-review-history [[\"abc123d\",0,0,5,95,\"900\"]] -->"'
 posted_body=$(jq '.body' "$FAKE/payload.1.json")
 posted_comment=$(jq '.comments[0].body' "$FAKE/payload.1.json")
 
@@ -215,8 +227,40 @@ run_step '[]' '[]' '[]' '' '[{"id":66,"user":{"login":"someone"},"body":"copied\
   {"id":55,"user":{"login":"github-actions[bot]"},"body":"old\n\n'"$status_mine"'"},
   {"id":88,"user":{"login":"github-actions[bot]"},"body":null}]'
 check "status exists: this model's own comment is rewritten, not another account's or another model's" \
-  'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && jq -e ".body | startswith(\"abc123d prov/model-x 指摘なし\")" "$FAKE/status.json" > /dev/null'
+  'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && jq -e ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー (abc123d): 指摘なし\n\")" "$FAKE/status.json" > /dev/null'
+check "status exists, from before the history was kept: the history starts with this run" 'status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"900\"]] -->"'
 check "status exists: the conversation is read through every page" 'grep -q "^api'$'\t''--paginate'$'\t''repos/o/r/issues/7/comments?per_page=100'$'\t''" "$FAKE/calls"'
+
+# status_with <line before the marker>: this model's own status comment with that line.
+status_with() { jq -nc --arg l "$1" --arg m "$status_mine" '[{id: 55, user: {login: "github-actions[bot]"}, body: ("old\n\n" + $l + "\n" + $m)}]'; }
+RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["1111111",1,2,3,60,"800"]] -->')"
+check "a second push: the new run goes above the earlier one in the table and after it in the kept entries" \
+  '[ "$(jq -r .body "$FAKE/status.json" | grep -A1 "^| abc123d |" | tail -n 1)" = "| 1111111 | 1 | 2 | 3 | 1 分 0 秒 | [run](https://gh.example/o/r/actions/runs/800) |" ] && status_line "<!-- devin-review-history [[\"1111111\",1,2,3,60,\"800\"],[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+RUN=800 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["1111111",1,2,3,60,"800"]] -->')"
+check "the same run again: its entry is replaced" 'status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"800\"]] -->"'
+RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["[x](y)",1,2,3,60,"800"],["1111111","1",2,3,60,"800"],["1111111",1,2,3,60,"8/../x"],["1111111",1,2,3],7,["2222222",0,0,1,5,"801"]] -->')"
+check "entries of another shape: only the good one is taken back" 'status_line "<!-- devin-review-history [[\"2222222\",0,0,1,5,\"801\"],[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+RUN=901 run_step '[]' '[]' '[]' '' "$(status_with "<!-- devin-review-history $(jq -nc '[range(30) | ["1111111", 0, 0, ., 5, "8\(. + 100)"]]') -->")"
+check "a long history: the newest 20 are kept" '[ "$(jq -r .body "$FAKE/status.json" | sed -n "s/^<!-- devin-review-history \(.*\) -->$/\1/p" | jq -c "[length, .[0][3], .[19][5]]")" = "[20,11,\"901\"]" ]'
+RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history not json -->')"
+check "a history that is not JSON: starts over" '[ "$rc" = 0 ] && status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+
+thread() { jq -nc --argjson r "$1" --arg u "$2" --arg b "$3" '{isResolved: $r, comments: {nodes: [{body: $b, author: {login: $u}}]}}'; }
+THREADS="[$(thread false github-actions "a $mine"),$(thread false github-actions "b $mine"),$(thread true github-actions "c $mine"),$(thread false github-actions "d <!-- devin-review other/model -->"),$(thread false someone "e $mine"),{\"isResolved\":false,\"comments\":{\"nodes\":[{\"body\":\"f\",\"author\":null}]}}]" run_step '[]'
+check "open threads: only this model's own comments that nobody resolved are counted" 'status_line "未解決の行コメント: 2 件 (このコメントを書いた時点)"'
+check "open threads: every page is read" 'grep -q "^api'$'\t''graphql'$'\t''--paginate'$'\t''" "$FAKE/calls"'
+run_step '[]'
+check "no thread: the number is 0" 'status_line "未解決の行コメント: 0 件 (このコメントを書いた時点)"'
+THREADS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
+check "open threads cannot be read: a warning, and the status comment is written without the number" \
+  '[ "$rc" = 0 ] && grep -q "^::warning::The open review threads" "$work/step.out" && [ -e "$FAKE/status.json" ] && ! grep -q "未解決" "$FAKE/status.json"'
+
+for bad in '{}' '[1]' 'x' "$(jq -c '.seconds = "9 [x](y)"' <<< "$stats")" "$(jq -c '.seconds = -1' <<< "$stats")" "$(jq -c '.attempts = 1.5' <<< "$stats")" "$(jq -c '.more = 1' <<< "$stats")" "$(jq -c '.seconds = 1e12' <<< "$stats")"; do
+  STATS=$bad run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
+  check "stats that are not the numbers expected ($bad): fails before anything is posted" '[ "$rc" = 1 ] && grep -q "^::error::the stats in the artifact" "$work/step.out" && [ "$posts" = 0 ] && [ ! -e "$FAKE/status.json" ]'
+done
+STATS=$(jq -c '.seconds = 59 | .attempts = 1' <<< "$stats") run_step '[]'
+check "under a minute and no retry: shown in seconds, with 0 retries" 'status_line "| Devin の実行時間 | 59 秒 |" && status_line "| やり直し | 0 回 |"'
 
 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[]' '[]' $'422\n'
 check "refused inline: exits 0 after a second post" '[ "$rc" = 0 ] && [ "$posts" = 2 ]'
@@ -300,7 +344,7 @@ check "refused, with more than one body can hold: the status counts what the bod
 
 DROPPED=2 run_step '[]'
 check "every finding dropped for its path: the status does not say 指摘なし, and no review is posted" \
-  '[ "$rc" = 0 ] && [ "$posts" = 0 ] && [ "$(jq -r .body "$FAKE/status.json" | head -n 1)" = "abc123d prov/model-x 行コメント 0 件 / diff の外 0 件 / 既出で省略 0 件 / head に無い path で捨てた 2 件" ]'
+  '[ "$rc" = 0 ] && [ "$posts" = 0 ] && [ "$(jq -r .body "$FAKE/status.json" | head -n 1)" = "**Devin** \`prov/model-x\` のレビュー (abc123d): 行コメント 0 件 / diff の外 0 件 / 既出で省略 0 件 / head に無い path で捨てた 2 件" ]'
 DROPPED=x run_step '[]'
 check "a dropped count that is not a number: fails" '[ "$rc" = 1 ] && grep -q "^::error::the dropped count" "$work/step.out"'
 

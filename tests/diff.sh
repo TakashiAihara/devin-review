@@ -34,9 +34,15 @@ c config diff.noprefix true
 run_step "$base" "$head"
 check "a base that moved on: the diff holds the pull request's change only" '[ "$rc" = 0 ] && grep -qx "+two" "$pr/pr.diff" && ! grep -q "base.txt" "$pr/pr.diff"'
 check "a non-ASCII path and a config without prefixes: the header is still +++ b/ and the path unquoted" 'grep -qx "+++ b/日本.txt" "$pr/pr.diff"'
+check "the size of the diff is written: one file, one line added" '[ "$(cat "$work/rt/devin-review/diffstat")" = "1 1 0" ]'
 check "the merge base is handed to the later steps" '[ "$(cat "$work/output")" = "merge_base=$start" ]'
 check "the worktree is at the head, not the merge commit" '[ "$(c rev-parse HEAD)" = "$head" ] && [ "$(cat "$repo/base.txt")" = b ]'
 check "no description: pr.md holds the title" '[ "$(head -n 1 "$pr/pr.md")" = "# 題" ] && ! grep -q null "$pr/pr.md"'
+
+printf 'a\0b' > "$repo/bin.dat"; c add .; c commit -q -m binary
+run_step "$start" "$(c rev-parse HEAD)"
+check "a binary file: counted as a file with no lines" '[ "$rc" = 0 ] && [ "$(cat "$work/rt/devin-review/diffstat")" = "2 1 0" ]'
+c checkout -q "$head"
 
 run_step "$start" "$start"
 check "nothing changed: fails with an error annotation" '[ "$rc" = 1 ] && grep -q "^::error::" "$work/step.out"'

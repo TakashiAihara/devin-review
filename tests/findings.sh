@@ -216,7 +216,8 @@ read_of() { call "$1" read "{\"file_path\": \"$2\"}"; }
 # new_db [rows...]: the database with one message_nodes row per argument. With wal=1 the table and
 # the rows stay in the -wal file, as when the writer did not checkpoint.
 new_db() {
-  rm -rf "$work/rt"; mkdir -p "$(dirname "$db")"
+  rm -rf "$work/rt"; mkdir -p "$(dirname "$db")" "$work/rt/devin-review/home/out"
+  echo "3 40 7" > "$work/rt/devin-review/diffstat"; echo "${ran:-2 95}" > "$work/rt/devin-review/home/out/run"
   WAL=${wal:-} EARLIER=${earlier:-0} python3 -I -c '
 import os, sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
@@ -267,6 +268,8 @@ new_db "$two_calls" "$two_calls" "$(result t1 "$view")" "$(result t1 "$view")" "
   "$(call nullpath read '{"file_path": null}')" "$(result nullpath "$view")"
 count
 check "files read: distinct answered reads of tracked files are counted, a, b and e" 'counted 3'
+check "stats.json: holds the counts, the size of the diff and how the run went" \
+  '[ "$(jq -cS . "$work/rt/devin-review/stats.json")" = "{\"attempts\":2,\"diff_added\":40,\"diff_files\":3,\"diff_removed\":7,\"files_read\":3,\"files_tracked\":5,\"seconds\":95}" ]'
 
 wal=1 new_db "$(read_of w1 /repo/a.txt)" "$(result w1 "$view")" "$(read_of w2 /repo/b.txt)" "$(result w2 "$view")" "$(read_of w3 /pr/pr.diff)" "$(result w3 "$whole")"
 check "a database whose rows are only in the -wal file: the fixture is one" '[ -s "$db-wal" ] && ! grep -qaF "message_nodes" "$db"'
@@ -285,6 +288,9 @@ new_db "$(read_of p1 /pr/pr.diff)" "$(result p1 "$(diff_view 1 4 10)")" "$(read_
   "$(read_of p2 /pr/pr.diff)" "$(result p2 "$(diff_view 4 8 10)")"
 count
 check "the diff read in three parts, out of order: passes" 'counted 0'
+ran="1" new_db "$(read_of d /pr/pr.diff)" "$(result d "$whole")"
+count
+check "a number missing from what the run wrote: fails and writes no stats" '[ "$rc" != 0 ] && [ ! -e "$work/rt/devin-review/stats.json" ]'
 new_db "$(read_of p1 /pr/pr.diff)" "$(result p1 "$(diff_view 1 4 10)")"
 count
 check "only the first part of the diff read: fails" 'refused "Devin read lines 1-4 of the diff'\''s 10 and not the rest; nothing is posted"'

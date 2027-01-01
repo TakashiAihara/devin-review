@@ -11,7 +11,11 @@ A reusable GitHub Actions workflow that has the Devin CLI review each pull reque
 - A finding on a line the diff shows becomes an inline comment. A finding on any other line is listed in the review's body, because GitHub refuses a whole review over one comment outside the diff. A run with no findings posts no review.
 - If GitHub still refuses the inline comments, the findings go in the review's body instead, and their lines are not commented on inline again in that pull request.
 - A body holds about 60000 characters. Findings that do not fit are left for the review of the next push, and the status comment counts them; a single finding longer than that is cut.
-- One comment per pull request and model says what the last run did (the reviewed commit and no findings, or how many). Every run that gets as far as posting rewrites it; a run that fails earlier leaves it at the commit it names.
+- One comment per pull request and model says what the last run did. Every run that gets as far as posting rewrites it; a run that fails earlier leaves it at the commit it names. It shows:
+  - the model, the reviewed commit, and no findings or how many were posted and where
+  - the findings of this run by severity, the ones already said included
+  - how many of this model's inline comments nobody has resolved, as of that run. Resolving one later does not change the number until the next run
+  - folded: the size of the diff, the tracked files Devin read, the time Devin ran, the retries, a link to the run, and a row for each of the last 20 runs. The rows are kept in the comment itself, so deleting it starts them over
 - Every push reviews the whole pull request again and cancels the review of the previous push. A finding is dropped when the same model already commented on that line (and the comment is not outdated), or listed that line in an earlier review's body and the line is still outside the diff. A different finding on the same line is dropped with it. Only what `github-actions[bot]` posted counts, and each model's reviews are told apart.
 - A run in which Devin did not read all of the diff fails and posts nothing, and so does one whose reply is not the list of findings the prompt asks for. The check depends on how the default `devin-version` records a read and the lines it returned, so check it after changing that input.
 - Drafts are reviewed too. Pull requests from forks, and runs started by a bot, are skipped: forks and Dependabot get no secrets, and a review of each push an automation makes would cost a Devin run.

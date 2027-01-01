@@ -73,6 +73,7 @@ chowned() { [ "$(cat "$FAKE/chown_calls")" = "-R${tab}4242:4343${tab}$home${tab}
 
 run_step $'0||[]\n'
 check "one good attempt: exits 0 and Devin is called once" '[ "$rc" = 0 ] && [ "$devin_n" = 1 ]'
+check "one good attempt: the number of attempts and the seconds are written" 'grep -Eqx "1 [0-9]+" "$home/out/run"'
 check "one good attempt: the reply is what Devin wrote to stdout" '[ "$(cat "$home/out/reply.md")" = "[]" ]'
 prefix="run${tab}--rm${tab}-v${tab}$work/rt/devin-review/repo:/repo:ro${tab}-v${tab}$work/rt/devin-review/pr:/pr:ro${tab}-v${tab}$home:/devin-home${tab}-e${tab}HOME=/devin-home${tab}-e${tab}XDG_CONFIG_HOME=/devin-home/.config${tab}-e${tab}XDG_DATA_HOME=/devin-home/.local/share${tab}-w${tab}/repo${tab}node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63${tab}bash${tab}-c${tab}"
 line=$(head -n 1 "$FAKE/docker_calls")
@@ -142,6 +143,7 @@ check "npm install fails: the home is still handed back" 'chowned'
 
 run_step $'0|'"$msg"$'|\n0||[]\n'
 check "the message with exit 0 and an empty reply: retried" '[ "$rc" = 0 ] && [ "$devin_n" = 2 ]'
+check "a retried run: two attempts are written" 'grep -Eqx "2 [0-9]+" "$home/out/run"'
 
 run_step $'0|'"$msg"$'|[]\n'
 check "the message with exit 0 but a reply: not retried" '[ "$rc" = 0 ] && [ "$devin_n" = 1 ]'
