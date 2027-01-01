@@ -373,7 +373,7 @@ jobs:
         run: |
           # -I: the working directory is the checkout, and a json.py in it would be imported.
           python3 -I - <<'EOF'
-          import json, os, pathlib, posixpath, re, sqlite3, subprocess, sys
+          import json, operator, os, pathlib, posixpath, re, sqlite3, subprocess, sys
 
           def fail(message):
               print("::error::" + message)
@@ -446,16 +446,18 @@ jobs:
           names = ("diff_files", "diff_added", "diff_removed", "attempts", "seconds")
           numbers = (base / "diffstat").read_text().split() + (base / "home/out/run").read_text().split()
           stats = dict(zip(names, map(int, numbers), strict=True), files_read=count, files_tracked=len(tracked))
+          # Devin keeps the tokens of each call to the model next to its reply. The calls of every
+          # attempt are added up. null when one of them has no count, as another version of Devin may
+          # leave it: a sum of the others would pass for the whole.
+          fields = {"tokens_input": "input_tokens", "tokens_cached": "cache_read_tokens", "tokens_output": "output_tokens"}
+          try:
+              every = [json.loads(text) for (text,) in con.execute("SELECT chat_message FROM message_nodes")]
+              calls_made = [message["metadata"]["metrics"] for message in every if message["role"] == "assistant"]
+              tokens = {name: sum(operator.index(call[field]) for call in calls_made) for name, field in fields.items()}
+          except (sqlite3.Error, ValueError, TypeError, KeyError):
+              tokens = dict.fromkeys(fields)
+          stats.update(tokens)
           (base / "stats.json").write_text(json.dumps(stats) + "\n")
-          # TEMPORARY, removed in the next commit: how the token counts of one run relate.
-          probe = sqlite3.connect(next((base / "home").rglob("sessions.db")).resolve().as_uri() + "?mode=ro", uri=True)
-          for (sid, raw) in probe.execute("select row_number() over (), metadata from sessions"):
-              meta = json.loads(raw or "{}")
-              print("probe session", sid, meta.get("total_acu_cost"), meta.get("total_credit_cost"))
-          for (row, raw) in probe.execute("select row_id, chat_message from message_nodes order by row_id"):
-              m = (json.loads(raw).get("metadata") or {}).get("metrics")
-              if m:
-                  print("probe message", row, *(f"{k}={m.get(k)}" for k in ("input_tokens", "cache_read_tokens", "cache_creation_tokens", "context_input_tokens", "output_tokens")))
           EOF
       - name: Read the findings
         shell: bash
@@ -626,7 +628,10 @@ jobs:
           # numbers they should be: a text in one of them would go into the comment as written.
           stats=$(jq -ce '
             def count: type == "number" and . >= 0 and . == floor and . < 1000000000;
-            if type == "object" and keys == ["attempts", "diff_added", "diff_files", "diff_removed", "files_read", "files_tracked", "seconds"] and all(.[]; count)
+            if type == "object"
+              and keys == ["attempts", "diff_added", "diff_files", "diff_removed", "files_read", "files_tracked", "seconds", "tokens_cached", "tokens_input", "tokens_output"]
+              and (del(.tokens_cached, .tokens_input, .tokens_output) | all(.[]; count))
+              and ([.tokens_cached, .tokens_input, .tokens_output] | all(.[]; count) or all(.[]; . == null))
             then . else error("not the stats") end
           ' "$RUNNER_TEMP/devin-review/stats.json" 2> /dev/null) || { echo "::error::the stats in the artifact are not the numbers expected"; exit 1; }
           severities=$(jq -c 'def n($s): map(select(.severity == $s)) | length; [n("high"), n("medium"), n("low")]' "$RUNNER_TEMP/devin-review/findings.json")
@@ -683,9 +688,10 @@ jobs:
               def entry: type == "array" and length == 6 and (.[0] | type == "string" and test("^[0-9a-f]{7}$"))
                 and all(.[1:5][]; count) and (.[5] | type == "string" and test("^[0-9]{1,20}$"));
               def time: if . < 60 then "\(.) 秒" else "\(. / 60 | floor) 分 \(. % 60) 秒" end;
+              def commas: tostring | [match("[0-9]{1,3}(?=([0-9]{3})*$)"; "g").string] | join(",");
               def row: "| " + join(" | ") + " |";
               (($found.body // "") | gsub("\r"; "") | rtrimstr("\n" + $marker) | split("\n") | last // ""
-                | ltrimstr("<!-- devin-review-history ") | rtrimstr(" -->") | (fromjson? // []) | arrays | map(select(entry))) as $before
+                | ltrimstr("<!-- devin-review-history ") | rtrimstr(" -->") | [fromjson? | arrays | .[] | select(entry)]) as $before
               # A re-run of the same run replaces its own entry.
               | (($before | map(select(.[5] != $run))) + [[$sha] + $sev + [$stats.seconds, $run]] | .[-20:]) as $history
               | {body: ([
@@ -703,6 +709,8 @@ jobs:
                   (["差分", "\($stats.diff_files) ファイル、+\($stats.diff_added) / -\($stats.diff_removed) 行"] | row),
                   (["Devin が読んだファイル", "\($stats.files_read) / \($stats.files_tracked)"] | row),
                   (["Devin の実行時間", ($stats.seconds | time)] | row),
+                  (if $stats.tokens_input == null then empty
+                    else ["トークン", "入力 \($stats.tokens_input | commas) (うちキャッシュ \($stats.tokens_cached | commas))、出力 \($stats.tokens_output | commas)"] | row end),
                   (["やり直し", "\([$stats.attempts - 1, 0] | max) 回"] | row),
                   (["ログ", "[run \($run)](\($runs)\($run))"] | row),
                   "",

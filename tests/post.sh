@@ -100,7 +100,7 @@ run_step() {
   jq -nc --argjson nodes "${THREADS:-[]}" '{data: {repository: {pullRequest: {reviewThreads: {nodes: $nodes}}}}}' > "$FAKE/threads.json"
   go
 }
-stats='{"attempts":2,"diff_added":40,"diff_files":3,"diff_removed":7,"files_read":12,"files_tracked":340,"seconds":95}'
+stats='{"attempts":2,"diff_added":40,"diff_files":3,"diff_removed":7,"files_read":12,"files_tracked":340,"seconds":95,"tokens_cached":1100200,"tokens_input":1234567,"tokens_output":890}'
 go() {
   : > "$work/summary.md"
   rc=0
@@ -160,6 +160,7 @@ check "findings: the status comment starts with the reviewer, the commit and the
 check "findings: the status comment counts every finding by severity" 'status_line "| 件数 | 0 | 0 | 5 |"'
 check "findings: the status comment shows the size of the diff, the files read, the time and the retries" \
   'status_line "| 差分 | 3 ファイル、+40 / -7 行 |" && status_line "| Devin が読んだファイル | 12 / 340 |" && status_line "| Devin の実行時間 | 1 分 35 秒 |" && status_line "| やり直し | 1 回 |"'
+check "findings: the status comment shows the tokens, with commas" 'status_line "| トークン | 入力 1,234,567 (うちキャッシュ 1,100,200)、出力 890 |"'
 check "findings: the status comment links the run" 'status_line "| ログ | [run 900](https://gh.example/o/r/actions/runs/900) |"'
 check "findings: the first run is the only row of the history" \
   'status_line "| abc123d | 0 | 0 | 5 | 1 分 35 秒 | [run](https://gh.example/o/r/actions/runs/900) |" && status_line "<!-- devin-review-history [[\"abc123d\",0,0,5,95,\"900\"]] -->"'
@@ -245,6 +246,11 @@ check "a long history: the newest 20 are kept" '[ "$(jq -r .body "$FAKE/status.j
 RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history not json -->')"
 check "a history that is not JSON: starts over" '[ "$rc" = 0 ] && status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"901\"]] -->"'
 
+for other in '{}' '5' '"x"' 'null'; do
+  RUN=901 run_step '[]' '[]' '[]' '' "$(status_with "<!-- devin-review-history $other -->")"
+  check "a history that is JSON but not a list ($other): starts over" '[ "$rc" = 0 ] && status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+done
+
 thread() { jq -nc --argjson r "$1" --arg u "$2" --arg b "$3" '{isResolved: $r, comments: {nodes: [{body: $b, author: {login: $u}}]}}'; }
 THREADS="[$(thread false github-actions "a $mine"),$(thread false github-actions "b $mine"),$(thread true github-actions "c $mine"),$(thread false github-actions "d <!-- devin-review other/model -->"),$(thread false someone "e $mine"),{\"isResolved\":false,\"comments\":{\"nodes\":[{\"body\":\"f\",\"author\":null}]}}]" run_step '[]'
 check "open threads: only this model's own comments that nobody resolved are counted" 'status_line "未解決の行コメント: 2 件 (このコメントを書いた時点)"'
@@ -255,12 +261,15 @@ THREADS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]
 check "open threads cannot be read: a warning, and the status comment is written without the number" \
   '[ "$rc" = 0 ] && grep -q "^::warning::The open review threads" "$work/step.out" && [ -e "$FAKE/status.json" ] && ! grep -q "未解決" "$FAKE/status.json"'
 
-for bad in '{}' '[1]' 'x' "$(jq -c '.seconds = "9 [x](y)"' <<< "$stats")" "$(jq -c '.seconds = -1' <<< "$stats")" "$(jq -c '.attempts = 1.5' <<< "$stats")" "$(jq -c '.more = 1' <<< "$stats")" "$(jq -c '.seconds = 1e12' <<< "$stats")"; do
+for bad in '{}' '[1]' 'x' "$(jq -c '.seconds = "9 [x](y)"' <<< "$stats")" "$(jq -c '.seconds = -1' <<< "$stats")" "$(jq -c '.attempts = 1.5' <<< "$stats")" "$(jq -c '.more = 1' <<< "$stats")" "$(jq -c '.seconds = 1e12' <<< "$stats")" \
+  "$(jq -c '.tokens_input = null' <<< "$stats")" "$(jq -c '.seconds = null' <<< "$stats")" "$(jq -c '.tokens_output = "1"' <<< "$stats")"; do
   STATS=$bad run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
   check "stats that are not the numbers expected ($bad): fails before anything is posted" '[ "$rc" = 1 ] && grep -q "^::error::the stats in the artifact" "$work/step.out" && [ "$posts" = 0 ] && [ ! -e "$FAKE/status.json" ]'
 done
 STATS=$(jq -c '.seconds = 59 | .attempts = 1' <<< "$stats") run_step '[]'
 check "under a minute and no retry: shown in seconds, with 0 retries" 'status_line "| Devin の実行時間 | 59 秒 |" && status_line "| やり直し | 0 回 |"'
+STATS=$(jq -c '.tokens_cached = null | .tokens_input = null | .tokens_output = null' <<< "$stats") run_step '[]'
+check "no token counts: the row is left out" '[ "$rc" = 0 ] && ! grep -q "トークン" "$FAKE/status.json" && status_line "| やり直し | 1 回 |"'
 
 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[]' '[]' $'422\n'
 check "refused inline: exits 0 after a second post" '[ "$rc" = 0 ] && [ "$posts" = 2 ]'
