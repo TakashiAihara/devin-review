@@ -148,22 +148,22 @@ check "findings: the review body carries the marker" 'payload 1 ".body | contain
 check "findings: a line between hunks goes to the review body with its place" 'body_line 1 "$item7"'
 check "findings: a deleted file goes to the review body" 'payload 1 ".body | contains(\"BGONE body\")"'
 check "findings: a removed line and a no-newline note do not move the numbering" 'payload 1 ".body | contains(\"B14 body\")"'
-check "findings: the review body starts with the reviewer and the model" 'payload 1 ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー\n\")"'
+check "findings: the review body starts with the reviewer and the model" 'payload 1 ".body | startswith(\"**Devin** \`prov/model-x\` review\n\")"'
 check "findings: the inline comment starts with the reviewer and the model" 'payload 1 ".comments[0].body | startswith(\"**Devin** \`prov/model-x\`\n\n**[low] T**\n\n\")"'
 check "findings: an item listed in the body does not repeat the reviewer" '[ "$(jq -r .body "$FAKE/payload.1.json" | grep -cF "**Devin**")" = 1 ]'
 check "findings: a line this reviewer already commented on is dropped" '! grep -q "B2 body" "$FAKE/payload.1.json"'
 check "findings: the summary has the head, the model and the counts" \
-  'grep -qx "abc123d prov/model-x 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件" "$work/summary.md"'
+  'grep -qx "abc123d prov/model-x inline comments: 1 / outside the diff: 3 / already reported: 1" "$work/summary.md"'
 check "findings: with no status comment yet, one is created on the PR" 'grep -q "POST.*repos/o/r/issues/7/comments" "$FAKE/status_call"'
 check "findings: the status comment starts with the reviewer, the commit and the result, and ends with its marker" \
-  'jq -e ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー (abc123d): 行コメント 1 件 / diff の外 3 件 / 既出で省略 1 件\n\") and endswith(\"\n<!-- devin-review-status prov/model-x -->\")" "$FAKE/status.json" > /dev/null'
-check "findings: the status comment counts every finding by severity" 'status_line "| 件数 | 0 | 0 | 5 |"'
+  'jq -e ".body | startswith(\"**Devin** \`prov/model-x\` review (abc123d): inline comments: 1 / outside the diff: 3 / already reported: 1\n\") and endswith(\"\n<!-- devin-review-status prov/model-x -->\")" "$FAKE/status.json" > /dev/null'
+check "findings: the status comment counts every finding by severity" 'status_line "| Count | 0 | 0 | 5 |"'
 check "findings: the status comment shows the size of the diff, the files read, the time and the retries" \
-  'status_line "| 差分 | 3 ファイル、+40 / -7 行 |" && status_line "| Devin が読んだファイル | 12 / 340 |" && status_line "| Devin の実行時間 | 1 分 35 秒 |" && status_line "| やり直し | 1 回 |"'
-check "findings: the status comment shows the tokens, with commas" 'status_line "| トークン | 入力 1,234,567 (ほかにキャッシュ 1,100,200)、出力 890 |"'
-check "findings: the status comment links the run" 'status_line "| ログ | [run 900](https://gh.example/o/r/actions/runs/900) |"'
+  'status_line "| Diff | files: 3, lines: +40 / -7 |" && status_line "| Files Devin read | 12 / 340 |" && status_line "| Devin run time | 1 min 35 s |" && status_line "| Retries | 1 |"'
+check "findings: the status comment shows the tokens, with commas" 'status_line "| Tokens | input 1,234,567 (plus 1,100,200 cached), output 890 |"'
+check "findings: the status comment links the run" 'status_line "| Log | [run 900](https://gh.example/o/r/actions/runs/900) |"'
 check "findings: the first run is the only row of the history" \
-  'status_line "| abc123d | 0 | 0 | 5 | 1 分 35 秒 | [run](https://gh.example/o/r/actions/runs/900) |" && status_line "<!-- devin-review-history [[\"abc123d\",0,0,5,95,\"900\"]] -->"'
+  'status_line "| abc123d | 0 | 0 | 5 | 1 min 35 s | [run](https://gh.example/o/r/actions/runs/900) |" && status_line "<!-- devin-review-history [[\"abc123d\",0,0,5,95,\"900\"]] -->"'
 posted_body=$(jq '.body' "$FAKE/payload.1.json")
 posted_comment=$(jq '.comments[0].body' "$FAKE/payload.1.json")
 
@@ -220,7 +220,7 @@ check "all repeated: exits 0 and posts nothing" '[ "$rc" = 0 ] && [ "$posts" = 0
 
 run_step '[]'
 check "no findings: exits 0 and posts nothing" '[ "$rc" = 0 ] && [ "$posts" = 0 ]'
-check "no findings: the summary says so" 'grep -qx "abc123d prov/model-x 指摘なし" "$work/summary.md"'
+check "no findings: the summary says so" 'grep -qx "abc123d prov/model-x no findings" "$work/summary.md"'
 
 status_mine='<!-- devin-review-status prov/model-x -->'
 run_step '[]' '[]' '[]' '' '[{"id":66,"user":{"login":"someone"},"body":"copied\n\n'"$status_mine"'"},
@@ -228,7 +228,7 @@ run_step '[]' '[]' '[]' '' '[{"id":66,"user":{"login":"someone"},"body":"copied\
   {"id":55,"user":{"login":"github-actions[bot]"},"body":"old\n\n'"$status_mine"'"},
   {"id":88,"user":{"login":"github-actions[bot]"},"body":null}]'
 check "status exists: this model's own comment is rewritten, not another account's or another model's" \
-  'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && jq -e ".body | startswith(\"**Devin** \`prov/model-x\` のレビュー (abc123d): 指摘なし\n\")" "$FAKE/status.json" > /dev/null'
+  'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && jq -e ".body | startswith(\"**Devin** \`prov/model-x\` review (abc123d): no findings\n\")" "$FAKE/status.json" > /dev/null'
 check "status exists, from before the history was kept: the history starts with this run" 'status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"900\"]] -->"'
 check "status exists: the conversation is read through every page" 'grep -q "^api'$'\t''--paginate'$'\t''repos/o/r/issues/7/comments?per_page=100'$'\t''" "$FAKE/calls"'
 
@@ -236,7 +236,11 @@ check "status exists: the conversation is read through every page" 'grep -q "^ap
 status_with() { jq -nc --arg l "$1" --arg m "$status_mine" '[{id: 55, user: {login: "github-actions[bot]"}, body: ("old\n\n" + $l + "\n" + $m)}]'; }
 RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["1111111",1,2,3,60,"800"]] -->')"
 check "a second push: the new run goes above the earlier one in the table and after it in the kept entries" \
-  '[ "$(jq -r .body "$FAKE/status.json" | grep -A1 "^| abc123d |" | tail -n 1)" = "| 1111111 | 1 | 2 | 3 | 1 分 0 秒 | [run](https://gh.example/o/r/actions/runs/800) |" ] && status_line "<!-- devin-review-history [[\"1111111\",1,2,3,60,\"800\"],[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+  '[ "$(jq -r .body "$FAKE/status.json" | grep -A1 "^| abc123d |" | tail -n 1)" = "| 1111111 | 1 | 2 | 3 | 1 min 0 s | [run](https://gh.example/o/r/actions/runs/800) |" ] && status_line "<!-- devin-review-history [[\"1111111\",1,2,3,60,\"800\"],[\"abc123d\",0,0,0,95,\"901\"]] -->"'
+old_ja='**Devin** `prov/model-x` のレビュー (1111111): 指摘なし\n\n| 今回の指摘 | high | medium | low |\n\n</details>\n\n<!-- devin-review-history [["1111111",1,2,3,60,"800"]] -->\n'
+RUN=901 run_step '[]' '[]' '[]' '' "$(jq -nc --arg b "$(printf "$old_ja")" --arg m "$status_mine" '[{id: 55, user: {login: "github-actions[bot]"}, body: ($b + "\n" + $m)}]')"
+check "a status comment written in Japanese by the earlier version: rewritten in place in English, with its history" \
+  'grep -q "PATCH.*repos/o/r/issues/comments/55" "$FAKE/status_call" && ! LC_ALL=C grep -q "[^ -~]" <(jq -r .body "$FAKE/status.json") && status_line "<!-- devin-review-history [[\"1111111\",1,2,3,60,\"800\"],[\"abc123d\",0,0,0,95,\"901\"]] -->"'
 RUN=800 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["1111111",1,2,3,60,"800"]] -->')"
 check "the same run again: its entry is replaced" 'status_line "<!-- devin-review-history [[\"abc123d\",0,0,0,95,\"800\"]] -->"'
 RUN=901 run_step '[]' '[]' '[]' '' "$(status_with '<!-- devin-review-history [["[x](y)",1,2,3,60,"800"],["1111111","1",2,3,60,"800"],["1111111",1,2,3,60,"8/../x"],["1111111",1,2,3],7,["2222222",0,0,1,5,"801"]] -->')"
@@ -253,14 +257,14 @@ done
 
 thread() { jq -nc --argjson r "$1" --arg u "$2" --arg b "$3" '{isResolved: $r, comments: {nodes: [{body: $b, author: {login: $u}}]}}'; }
 THREADS="[$(thread false github-actions "a $mine"),$(thread false github-actions "b $mine"),$(thread true github-actions "c $mine"),$(thread false github-actions "d <!-- devin-review other/model -->"),$(thread false someone "e $mine"),{\"isResolved\":false,\"comments\":{\"nodes\":[{\"body\":\"f\",\"author\":null}]}}]" run_step '[]'
-check "open threads: only this model's own comments that nobody resolved are counted" 'status_line "未解決の行コメント: 2 件 (このコメントを書いた時点)"'
+check "open threads: only this model's own comments that nobody resolved are counted" 'status_line "Unresolved inline comments: 2 (when this comment was written)"'
 check "open threads: every page is read" 'grep -q "^api'$'\t''graphql'$'\t''--paginate'$'\t''" "$FAKE/calls"'
 check "open threads: the owner and the name are sent as text, so that a name of digits stays one" 'grep -q "'$'\t''-f'$'\t''owner=o'$'\t''-f'$'\t''name=r'$'\t''-F'$'\t''number=7" "$FAKE/calls"'
 run_step '[]'
-check "no thread: the number is 0" 'status_line "未解決の行コメント: 0 件 (このコメントを書いた時点)"'
+check "no thread: the number is 0" 'status_line "Unresolved inline comments: 0 (when this comment was written)"'
 THREADS_FAIL=1 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]'
 check "open threads cannot be read: a warning, and the status comment is written without the number" \
-  '[ "$rc" = 0 ] && grep -q "^::warning::The open review threads" "$work/step.out" && [ -e "$FAKE/status.json" ] && ! grep -q "未解決" "$FAKE/status.json"'
+  '[ "$rc" = 0 ] && grep -q "^::warning::The open review threads" "$work/step.out" && [ -e "$FAKE/status.json" ] && ! grep -q "Unresolved" "$FAKE/status.json"'
 
 for bad in '{}' '[1]' 'x' "$(jq -c '.seconds = "9 [x](y)"' <<< "$stats")" "$(jq -c '.seconds = -1' <<< "$stats")" "$(jq -c '.attempts = 1.5' <<< "$stats")" "$(jq -c '.more = 1' <<< "$stats")" "$(jq -c '.seconds = 1e12' <<< "$stats")" \
   "$(jq -c '.tokens_input = null' <<< "$stats")" "$(jq -c '.seconds = null' <<< "$stats")" "$(jq -c '.tokens_output = "1"' <<< "$stats")"; do
@@ -268,15 +272,15 @@ for bad in '{}' '[1]' 'x' "$(jq -c '.seconds = "9 [x](y)"' <<< "$stats")" "$(jq 
   check "stats that are not the numbers expected ($bad): fails before anything is posted" '[ "$rc" = 1 ] && grep -q "^::error::the stats in the artifact" "$work/step.out" && [ "$posts" = 0 ] && [ ! -e "$FAKE/status.json" ]'
 done
 STATS=$(jq -c '.seconds = 59 | .attempts = 1' <<< "$stats") run_step '[]'
-check "under a minute and no retry: shown in seconds, with 0 retries" 'status_line "| Devin の実行時間 | 59 秒 |" && status_line "| やり直し | 0 回 |"'
+check "under a minute and no retry: shown in seconds, with 0 retries" 'status_line "| Devin run time | 59 s |" && status_line "| Retries | 0 |"'
 STATS=$(jq -c '.tokens_cached = null | .tokens_input = null | .tokens_output = null' <<< "$stats") run_step '[]'
-check "no token counts: the row is left out" '[ "$rc" = 0 ] && ! grep -q "トークン" "$FAKE/status.json" && status_line "| やり直し | 1 回 |"'
+check "no token counts: the row is left out" '[ "$rc" = 0 ] && ! grep -q "| Tokens |" "$FAKE/status.json" && status_line "| Retries | 1 |"'
 
 run_step '[{"path": "src/a.txt", "line": 13, "body": "B13 body"}]' '[]' '[]' $'422\n'
 check "refused inline: exits 0 after a second post" '[ "$rc" = 0 ] && [ "$posts" = 2 ]'
 check "refused inline: the refusal is in the log" 'grep -q "HTTP 422" "$work/step.out"'
 refused_body=$(jq '.body' "$FAKE/payload.2.json")
-check "refused inline: the summary says the findings went to the body" 'grep -qx "abc123d prov/model-x GitHub が行コメントを受け付けず、1 件を review の本文に並べた" "$work/summary.md"'
+check "refused inline: the summary says the findings went to the body" 'grep -qx "abc123d prov/model-x GitHub refused the inline comments / listed in the review body: 1" "$work/summary.md"'
 check "refused inline: the second post is a comment on the head with the finding in the body and no inline comment" \
   'payload 2 ".commit_id == \"abc123def\" and .event == \"COMMENT\" and ((.comments // []) | length) == 0" && body_line 2 "$item13"'
 
@@ -314,8 +318,8 @@ check "text: a body of several paragraphs stays inside its list item" 'body_line
 long=$(head -c 60000 /dev/zero | tr '\0' '@')
 run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 13, body: $b}, {path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')"
 check "text that grows past the limit: every body is cut under 65536 characters and keeps its marker" \
-  '[ "$rc" = 0 ] && payload 1 "[.body, .comments[].body] | all((length < 65536) and endswith(\"$mine\") and contains(\"(以下省略)\"))"'
-check "text that grows past the limit: only the line the body shows is recorded" 'payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\") and contains(\"本文に収まらなかった 1 件は、次に push されたときのレビューで載せる\")"'
+  '[ "$rc" = 0 ] && payload 1 "[.body, .comments[].body] | all((length < 65536) and endswith(\"$mine\") and contains(\"(truncated)\"))"'
+check "text that grows past the limit: only the line the body shows is recorded" 'payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\") and contains(\"Findings that did not fit here: 1. The review of the next push lists them.\")"'
 cut_review=$(jq -c --argjson u '{"login":"github-actions[bot]"}' '{user: $u, body}' "$FAKE/payload.1.json")
 run_step "$(jq -nc --arg b "$(sed 's/@/@a/g' <<< "$long")" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 8, body: $b}]')" '[]' "[$cut_review]"
 check "next push after a cut body: the finding left out is posted, the one shown is not" \
@@ -324,7 +328,7 @@ check "next push after a cut body: the finding left out is posted, the one shown
 many=$(jq -nc '[range(1; 2001) | {path: "src/a.txt", line: (1000 + .), body: "short"}]')
 run_step "$many"
 check "many short findings: the body with its keys stays under 65536 characters" \
-  '[ "$rc" = 0 ] && payload 1 "(.body | length) < 65536 and (.body | contains(\"次に push されたときのレビューで載せる\"))"'
+  '[ "$rc" = 0 ] && payload 1 "(.body | length) < 65536 and (.body | contains(\"The review of the next push lists them.\"))"'
 
 # all_shown <n>: every line the n-th posted body records as said has its place in the text above the keys.
 all_shown() {
@@ -340,7 +344,7 @@ run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 7, body: $b}, {pa
 check "a first finding near the limit: the one after it is left for the next push, not recorded" \
   '[ "$rc" = 0 ] && all_shown 1 && payload 1 ".body | contains(\"{\\\"listed\\\":[[\\\"src/a.txt\\\",7]]}\")"'
 check "a first finding near the limit: the status counts the one left for the next push" \
-  'grep -qx "abc123d prov/model-x 行コメント 0 件 / diff の外 1 件 / 既出で省略 0 件 / 本文に収まらず次回に回した 1 件" "$work/summary.md"'
+  'grep -qx "abc123d prov/model-x inline comments: 0 / outside the diff: 1 / already reported: 0 / no room, left for the next review: 1" "$work/summary.md"'
 check "many short findings: every line recorded is shown" 'run_step "$many" && all_shown 1'
 
 run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 7, body: $b}, {path: "src/a.txt", line: 7, body: $b}]')"
@@ -350,11 +354,11 @@ run_step "$(jq -nc --arg b "$near" '[{path: "src/a.txt", line: 13, body: $b}, {p
 check "refused, with more than one body can hold: only the finding shown is recorded as refused" \
   '[ "$rc" = 0 ] && [ "$posts" = 2 ] && all_shown 2 && payload 2 ".body | contains(\"{\\\"listed\\\":[],\\\"refused\\\":[[\\\"src/a.txt\\\",13]]}\")"'
 check "refused, with more than one body can hold: the status counts what the body shows" \
-  'grep -qx "abc123d prov/model-x GitHub が行コメントを受け付けず、1 件を review の本文に並べた / 本文に収まらず次回に回した 1 件" "$work/summary.md"'
+  'grep -qx "abc123d prov/model-x GitHub refused the inline comments / listed in the review body: 1 / no room, left for the next review: 1" "$work/summary.md"'
 
 DROPPED=2 run_step '[]'
-check "every finding dropped for its path: the status does not say 指摘なし, and no review is posted" \
-  '[ "$rc" = 0 ] && [ "$posts" = 0 ] && [ "$(jq -r .body "$FAKE/status.json" | head -n 1)" = "**Devin** \`prov/model-x\` のレビュー (abc123d): 行コメント 0 件 / diff の外 0 件 / 既出で省略 0 件 / head に無い path で捨てた 2 件" ]'
+check "every finding dropped for its path: the status does not say no findings, and no review is posted" \
+  '[ "$rc" = 0 ] && [ "$posts" = 0 ] && [ "$(jq -r .body "$FAKE/status.json" | head -n 1)" = "**Devin** \`prov/model-x\` review (abc123d): inline comments: 0 / outside the diff: 0 / already reported: 0 / dropped, path not in the head: 2" ]'
 DROPPED=x run_step '[]'
 check "a dropped count that is not a number: fails" '[ "$rc" = 1 ] && grep -q "^::error::the dropped count" "$work/step.out"'
 

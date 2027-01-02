@@ -272,7 +272,7 @@ jobs:
           Report real problems this change introduces or leaves half done, as a careful senior reviewer would: bugs, security issues, data loss, race conditions, broken error handling, behaviour no test covers, documentation that contradicts the code. Do not report problems in code the change does not touch or affect. Do not report style, naming or formatting unless the instructions below ask for it. Report each problem once, at the line where it is best fixed. Only report what you verified by reading the code; if you are not sure, leave it out.
 
           Reply with one fenced json block and nothing after it. The block holds a JSON array; each element is
-          {"path": "<path relative to /repo>", "line": <line number in the file under /repo>, "severity": "high" | "medium" | "low", "title": "<one line, Japanese>", "body": "<what is wrong, why it matters, how to fix it; Japanese, markdown allowed>"}.
+          {"path": "<path relative to /repo>", "line": <line number in the file under /repo>, "severity": "high" | "medium" | "low", "title": "<one line, English>", "body": "<what is wrong, why it matters, how to fix it; English, markdown allowed>"}.
           Choose a line the diff shows, an added line or an unchanged one next to it, whenever the problem has one, and check its number by reading the file.
           Reply with [] when you find nothing.
           EOF
@@ -648,7 +648,7 @@ jobs:
               | gsub("(?<![A-Za-z0-9])@(?=[A-Za-z0-9])"; "@" + ([8203] | implode))
               | gsub("<!--"; "&lt;!--");
             {findings: map({path, line, body: (("**[" + .severity + "] " + (.title | quiet) + "**\n\n" + (.body | quiet))
-              | if length > 64000 then .[:64000] + "\n(以下省略)" else . end)})}
+              | if length > 64000 then .[:64000] + "\n(truncated)" else . end)})}
           ' "$RUNNER_TEMP/devin-review/findings.json")
           # Holds the model so that reviews of one PR by several models do not drop each other's findings.
           marker="<!-- devin-review $MODEL -->"
@@ -691,7 +691,7 @@ jobs:
               def count: type == "number" and . >= 0 and . == floor and . < 1000000000;
               def entry: type == "array" and length == 6 and (.[0] | type == "string" and test("^[0-9a-f]{7}$"))
                 and all(.[1:5][]; count) and (.[5] | type == "string" and test("^[0-9]{1,20}$"));
-              def time: if . < 60 then "\(.) 秒" else "\(. / 60 | floor) 分 \(. % 60) 秒" end;
+              def time: if . < 60 then "\(.) s" else "\(. / 60 | floor) min \(. % 60) s" end;
               def commas: tostring | [match("[0-9]{1,3}(?=([0-9]{3})*$)"; "g").string] | join(",");
               def row: "| " + join(" | ") + " |";
               (($found.body // "") | gsub("\r"; "") | rtrimstr("\n" + $marker) | split("\n") | last // ""
@@ -699,28 +699,28 @@ jobs:
               # A re-run of the same run replaces its own entry.
               | (($before | map(select(.[5] != $run))) + [[$sha] + $sev + [$stats.seconds, $run]] | .[-20:]) as $history
               | {body: ([
-                  "**Devin** `" + $model + "` のレビュー (" + $sha + "): " + $result,
+                  "**Devin** `" + $model + "` review (" + $sha + "): " + $result,
                   "",
-                  (["今回の指摘", "high", "medium", "low"] | row),
+                  (["Findings in this run", "high", "medium", "low"] | row),
                   "|---|---:|---:|---:|",
-                  (["件数"] + ($sev | map(tostring)) | row),
+                  (["Count"] + ($sev | map(tostring)) | row),
                   "",
-                  (if $open == "" then empty else "未解決の行コメント: " + $open + " 件 (このコメントを書いた時点)", "" end),
-                  "<details><summary>レビューの詳細</summary>",
+                  (if $open == "" then empty else "Unresolved inline comments: " + $open + " (when this comment was written)", "" end),
+                  "<details><summary>Review details</summary>",
                   "",
-                  (["項目", "値"] | row),
+                  (["Item", "Value"] | row),
                   "|---|---|",
-                  (["差分", "\($stats.diff_files) ファイル、+\($stats.diff_added) / -\($stats.diff_removed) 行"] | row),
-                  (["Devin が読んだファイル", "\($stats.files_read) / \($stats.files_tracked)"] | row),
-                  (["Devin の実行時間", ($stats.seconds | time)] | row),
+                  (["Diff", "files: \($stats.diff_files), lines: +\($stats.diff_added) / -\($stats.diff_removed)"] | row),
+                  (["Files Devin read", "\($stats.files_read) / \($stats.files_tracked)"] | row),
+                  (["Devin run time", ($stats.seconds | time)] | row),
                   (if $stats.tokens_input == null then empty
-                    else ["トークン", "入力 \($stats.tokens_input | commas) (ほかにキャッシュ \($stats.tokens_cached | commas))、出力 \($stats.tokens_output | commas)"] | row end),
-                  (["やり直し", "\([$stats.attempts - 1, 0] | max) 回"] | row),
-                  (["ログ", "[run \($run)](\($runs)\($run))"] | row),
+                    else ["Tokens", "input \($stats.tokens_input | commas) (plus \($stats.tokens_cached | commas) cached), output \($stats.tokens_output | commas)"] | row end),
+                  (["Retries", "\([$stats.attempts - 1, 0] | max)"] | row),
+                  (["Log", "[run \($run)](\($runs)\($run))"] | row),
                   "",
-                  "**これまでのレビュー** (新しい順、\($history | length) 回)",
+                  "**Reviews so far** (newest first, \($history | length))",
                   "",
-                  (["commit", "high", "medium", "low", "実行時間", "ログ"] | row),
+                  (["commit", "high", "medium", "low", "Run time", "Log"] | row),
                   "|---|---:|---:|---:|---|---|",
                   ($history | reverse[] | [.[0], (.[1:4][] | tostring), (.[4] | time), "[run](\($runs)\(.[5]))"] | row),
                   "",
@@ -832,7 +832,7 @@ jobs:
             # it is. Nothing reads this line back: the marker alone tells the comments of this
             # reviewer apart, so the ones posted before the line was added still count as said.
             | ("**Devin** `" + $model + "`") as $by
-            | ($by + " のレビュー") as $title
+            | ($by + " review") as $title
             # Many findings can exceed the limit for one body even though each fits. Only the
             # findings a body shows are recorded as said: one left out is posted on a later push,
             # when the ones shown are skipped. The keys count toward the limit, as they are in the
@@ -842,9 +842,9 @@ jobs:
             | def pack($budget; $first): reduce .[] as $f ({shown: [], len: 0};
                 (($f | item | length) + ([$f.path, $f.line] | tojson | length) + 2) as $n
                 | if ($first and (.shown | length) == 0) or .len + $n <= $budget then .shown += [$f] | .len += $n else . end);
-              def fit: if length > 60000 then .[:60000] + "\n(以下省略)" else . end;
+              def fit: if length > 60000 then .[:60000] + "\n(truncated)" else . end;
               def section($h; $s): if ($s | length) == 0 then "" else "\n\n" + $h + ":\n" + ($s | map(item) | join("\n")) end;
-              def later($n): if $n == 0 then "" else "\n\n本文に収まらなかった " + ($n | tostring) + " 件は、次に push されたときのレビューで載せる" end;
+              def later($n): if $n == 0 then "" else "\n\nFindings that did not fit here: " + ($n | tostring) + ". The review of the next push lists them." end;
               def keys($k): "\n\n<!-- devin-review-keys " + ($k | tojson) + " -->\n" + $marker;
               # A line is recorded only when every finding on it is shown: one left out on the
               # same line would otherwise be skipped as said.
@@ -854,9 +854,9 @@ jobs:
             | ($offdiff | pack($budget; true)) as $off
             | ($inline | pack($budget - $off.len; ($off.shown | length) == 0)) as $ref
             | said($offdiff; $off.shown) as $offkeys
-            | (($title + section("diff の外の行への指摘"; $off.shown) | fit) + later(($offdiff | length) - ($off.shown | length))
+            | (($title + section("Findings on lines outside the diff"; $off.shown) | fit) + later(($offdiff | length) - ($off.shown | length))
                 + keys({listed: $offkeys})) as $body
-            | (($title + section("diff の外の行への指摘"; $off.shown) + section("GitHub が行コメントを受け付けなかった指摘"; $ref.shown)
+            | (($title + section("Findings on lines outside the diff"; $off.shown) + section("Findings whose inline comments GitHub refused"; $ref.shown)
                 | fit) + later(($offdiff | length) + ($inline | length) - ($off.shown | length) - ($ref.shown | length))
                 + keys({listed: $offkeys, refused: said($inline; $ref.shown)})) as $fallback_body
             | {
@@ -892,14 +892,14 @@ jobs:
 
           IFS=$'\t' read -r total remaining_count inline_count offdiff_count repeated_count offshown_count bodyshown_count <<< "$(jq -r '[.total, .remaining, .inline, .offdiff, .repeated, .offshown, .bodyshown] | @tsv' <<< "$analysis")"
           # Findings on a path the head does not track were dropped before this job; a status of
-          # 指摘なし after dropping them would hide that the model did report something.
+          # "no findings" after dropping them would hide that the model did report something.
           dropped_note=
-          [ "$dropped" = 0 ] || dropped_note=" / head に無い path で捨てた $dropped 件"
+          [ "$dropped" = 0 ] || dropped_note=" / dropped, path not in the head: $dropped"
           if [ "$total" = 0 ] && [ "$dropped" = 0 ]; then
-            summary="指摘なし"
+            summary="no findings"
           else
-            summary="行コメント $inline_count 件 / diff の外 $offshown_count 件 / 既出で省略 $repeated_count 件"
-            [ "$offshown_count" = "$offdiff_count" ] || summary+=" / 本文に収まらず次回に回した $((offdiff_count - offshown_count)) 件"
+            summary="inline comments: $inline_count / outside the diff: $offshown_count / already reported: $repeated_count"
+            [ "$offshown_count" = "$offdiff_count" ] || summary+=" / no room, left for the next review: $((offdiff_count - offshown_count))"
             summary+="$dropped_note"
           fi
 
@@ -918,8 +918,8 @@ jobs:
             grep -q 'HTTP 422' "$err" && [ "$inline_count" != 0 ] || exit 1
             echo "::warning::GitHub refused the inline comments; the findings go in the review body instead."
             printf '%s' "$fallback" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input - > /dev/null
-            summary="GitHub が行コメントを受け付けず、$bodyshown_count 件を review の本文に並べた"
-            [ "$bodyshown_count" = "$remaining_count" ] || summary+=" / 本文に収まらず次回に回した $((remaining_count - bodyshown_count)) 件"
+            summary="GitHub refused the inline comments / listed in the review body: $bodyshown_count"
+            [ "$bodyshown_count" = "$remaining_count" ] || summary+=" / no room, left for the next review: $((remaining_count - bodyshown_count))"
             summary+="$dropped_note"
           fi
           report "$summary"

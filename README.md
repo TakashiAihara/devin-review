@@ -1,6 +1,6 @@
 # devin-review
 
-A reusable GitHub Actions workflow that has the Devin CLI review each pull request and posts its findings in Japanese as one pull request review, with a comment on each line it is about.
+A reusable GitHub Actions workflow that has the Devin CLI review each pull request and posts its findings in English as one pull request review, with a comment on each line it is about.
 
 - It reviews pull requests only. A run started by anything else (a schedule, by hand, `pull_request_target`) reviews nothing and fails, so a caller left on another event is not a green run.
 - The caller names the model; there is no default.
