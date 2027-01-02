@@ -79,7 +79,7 @@ A private repository can run the reviews on a runner of its own, for example to 
 - The runner needs Linux, `git`, `jq`, `gh`, `python3` 3.10 or later, and Docker that the runner's user can reach. A repository with `.github/devin-review.yaml` needs `yq` too, the Go one by mikefarah. The first steps fail and name what is missing.
 - The Docker daemon has to see the runner's own file system, since the repository and the diff are mounted from the runner's temporary directory. A runner that is itself a container using the host's Docker socket does not work unless that directory has the same path on the host.
 - A review holds the runner while Devin works, mostly 5 to 10 minutes and up to 50. With one runner, the repository's other jobs wait for it.
-- If another job left files of another user in the runner's checkout of the repository, as a job that runs in a container does, the workflow hands them to the runner's user first.
+- If another job left files of another user in the runner's checkout of the repository, as a job that runs in a container does, the workflow hands them to the runner's user first. It does the same with what a review left when the runner itself died in the middle of it, and removes it.
 - At the end of a run, cancelled ones included, the workflow removes its container and its files, the key among them. The `node:22` image stays on the host.
 
 ## Usage export

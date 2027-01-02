@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the steps of review.yml that only a self-hosted runner needs: the check of its tools, and the
-# ones that leave nothing of a run behind. docker, find and id are fakes; no container starts.
+# ones that leave nothing of a run behind. docker, id and sleep are fakes; no container starts.
 set -euo pipefail
 
 . "$(dirname "$0")/lib.sh"
@@ -81,18 +81,22 @@ check "files of another user in the home: handed back to the runner's uid and gi
   '[ "$rc" = 0 ] && grep -Eqx "run${tab}--rm${tab}-v${tab}$home:/devin-home${tab}node:22@sha256:[0-9a-f]{64}${tab}chown${tab}-R${tab}$((me + 1)):4343${tab}/devin-home${tab}" "$FAKE/docker_calls"'
 
 extract review "Take the workspace back"
-# run_back <uid of the runner>
+# run_back <uid of the runner> [an earlier run left its files when non-empty]
 run_back() {
-  rm -rf "$work/space"; mkdir -p "$work/space/.git"
+  rm -rf "$work/space" "$work/rt"; mkdir -p "$work/space/.git" "$work/rt/other"
+  [ -z "${2:-}" ] || mkdir -p "$home"
   : > "$FAKE/docker_calls"; echo "$1" > "$FAKE/uid"
   rc=0
-  PATH="$work/bin:$PATH" GITHUB_WORKSPACE="$work/space" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+  PATH="$work/bin:$PATH" GITHUB_WORKSPACE="$work/space" RUNNER_TEMP="$work/rt" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
 }
 run_back "$me"
 check "a workspace the runner owns: docker is not called" '[ "$rc" = 0 ] && [ ! -s "$FAKE/docker_calls" ]'
 run_back $((me + 1))
 check "a workspace with files of another user: handed back to the runner's uid and gid, with only the workspace mounted" \
-  '[ "$rc" = 0 ] && grep -Eqx "run${tab}--rm${tab}-v${tab}$work/space:/workspace${tab}node:22@sha256:[0-9a-f]{64}${tab}chown${tab}-R${tab}$((me + 1)):4343${tab}/workspace${tab}" "$FAKE/docker_calls"'
+  '[ "$rc" = 0 ] && grep -Eqx "run${tab}--rm${tab}-v${tab}$work/space:/taken${tab}node:22@sha256:[0-9a-f]{64}${tab}chown${tab}-R${tab}$((me + 1)):4343${tab}/taken${tab}" "$FAKE/docker_calls"'
+run_back $((me + 1)) left
+check "files of a run whose runner died: handed back too, then removed, and nothing next to them" \
+  '[ "$rc" = 0 ] && grep -qF "${tab}$work/rt/devin-review:/taken${tab}" "$FAKE/docker_calls" && [ ! -e "$work/rt/devin-review" ] && [ -d "$work/rt/other" ]'
 
 extract review "Remove the files of this run"
 mkdir -p "$work/rt/devin-review/home" "$work/rt/other"
