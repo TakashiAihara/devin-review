@@ -123,6 +123,10 @@ jobs:
           git -c core.quotePath=false diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$merge_base" "$HEAD_SHA" > "$pr/pr.diff"
           [ -s "$pr/pr.diff" ] || { echo "::error::The pull request changes nothing, so there is nothing to review"; exit 1; }
           jq -r '.pull_request | "# \(.title)\n\n\(.body // "")"' "$GITHUB_EVENT_PATH" > "$pr/pr.md"
+          # Files, added lines and removed lines, for the status comment. A binary file counts as a
+          # file with no lines: git prints "-" for them.
+          git diff --no-ext-diff --numstat "$merge_base" "$HEAD_SHA" \
+            | awk '{ files++; added += $1; removed += $2 } END { print files + 0, added + 0, removed + 0 }' > "$RUNNER_TEMP/devin-review/diffstat"
           git checkout --quiet --detach "$HEAD_SHA"
           echo "merge_base=$merge_base" >> "$GITHUB_OUTPUT"
       # Same shape as CodeRabbit's reviews.path_instructions, plus a plain reviews.instructions;
@@ -313,6 +317,7 @@ jobs:
           trap 'chown -R "$3:$4" /devin-home' EXIT
           npm install -g "devin@$2" || exit 1
           attempt=1
+          started=$SECONDS
           : > /devin-home/out/stderr.log
           while :; do
             rc=0
@@ -329,6 +334,7 @@ jobs:
             fi
             break
           done
+          echo "$attempt $((SECONDS - started))" > /devin-home/out/run
           tail -n 50 /devin-home/out/stderr.log
           [ "$rc" = 0 ] && [ -s /devin-home/out/reply.md ] && exit 0
           case "$rc" in
@@ -367,7 +373,7 @@ jobs:
         run: |
           # -I: the working directory is the checkout, and a json.py in it would be imported.
           python3 -I - <<'EOF'
-          import json, os, pathlib, posixpath, re, sqlite3, subprocess, sys
+          import json, operator, os, pathlib, posixpath, re, sqlite3, subprocess, sys
 
           def fail(message):
               print("::error::" + message)
@@ -433,6 +439,29 @@ jobs:
               covered = max(covered, end)
           if covered < total:
               fail(f"Devin read lines 1-{covered} of the diff's {total} and not the rest; nothing is posted")
+
+          # What the status comment shows about the run itself. Only numbers, all counted by these
+          # steps: nothing the model wrote goes in.
+          base = pathlib.Path(os.environ["RUNNER_TEMP"], "devin-review")
+          names = ("diff_files", "diff_added", "diff_removed", "attempts", "seconds")
+          numbers = (base / "diffstat").read_text().split() + (base / "home/out/run").read_text().split()
+          stats = dict(zip(names, map(int, numbers), strict=True), files_read=count, files_tracked=len(tracked))
+          # Devin keeps the tokens of each call to the model next to its reply, and stores a reply in
+          # two rows, so a call is told by its request_id. The calls of every attempt are added up.
+          # null when one of them has no count or no id, as another version of Devin may leave it: a
+          # sum of the others would pass for the whole. input_tokens leaves out the cached ones.
+          fields = {"tokens_input": "input_tokens", "tokens_cached": "cache_read_tokens", "tokens_output": "output_tokens"}
+          try:
+              every = [json.loads(text) for (text,) in con.execute("SELECT chat_message FROM message_nodes")]
+              replies = [message["metadata"] for message in every if message["role"] == "assistant"]
+              if not all(isinstance(reply["request_id"], str) for reply in replies):
+                  raise TypeError
+              used = {reply["request_id"]: reply["metrics"] for reply in replies}
+              tokens = {name: sum(operator.index(call[field]) for call in used.values()) for name, field in fields.items()}
+          except (sqlite3.Error, ValueError, TypeError, KeyError):
+              tokens = dict.fromkeys(fields)
+          stats.update(tokens)
+          (base / "stats.json").write_text(json.dumps(stats) + "\n")
           EOF
       - name: Read the findings
         shell: bash
@@ -552,6 +581,7 @@ jobs:
           path: |
             ${{ runner.temp }}/devin-review/findings.json
             ${{ runner.temp }}/devin-review/dropped
+            ${{ runner.temp }}/devin-review/stats.json
             ${{ runner.temp }}/devin-review/pr/pr.diff
           if-no-files-found: error
           retention-days: 7
@@ -593,11 +623,22 @@ jobs:
         shell: bash
         run: |
           diff="$RUNNER_TEMP/devin-review/pr/pr.diff"
-          for f in "$RUNNER_TEMP/devin-review/findings.json" "$diff" "$RUNNER_TEMP/devin-review/dropped"; do
+          for f in "$RUNNER_TEMP/devin-review/findings.json" "$diff" "$RUNNER_TEMP/devin-review/dropped" "$RUNNER_TEMP/devin-review/stats.json"; do
             [ -f "$f" ] || { echo "::error::$f is not in the artifact"; exit 1; }
           done
           dropped=$(cat "$RUNNER_TEMP/devin-review/dropped")
           [[ "$dropped" =~ ^[0-9]+$ ]] || { echo "::error::the dropped count in the artifact is not a number"; exit 1; }
+          # The artifact comes from the job that ran the model, so the stats are taken only as the
+          # numbers they should be: a text in one of them would go into the comment as written.
+          stats=$(jq -ce '
+            def count: type == "number" and . >= 0 and . == floor and . < 1000000000;
+            if type == "object"
+              and keys == ["attempts", "diff_added", "diff_files", "diff_removed", "files_read", "files_tracked", "seconds", "tokens_cached", "tokens_input", "tokens_output"]
+              and (del(.tokens_cached, .tokens_input, .tokens_output) | all(.[]; count))
+              and ([.tokens_cached, .tokens_input, .tokens_output] | all(.[]; count) or all(.[]; . == null))
+            then . else error("not the stats") end
+          ' "$RUNNER_TEMP/devin-review/stats.json" 2> /dev/null) || { echo "::error::the stats in the artifact are not the numbers expected"; exit 1; }
+          severities=$(jq -c 'def n($s): map(select(.severity == $s)) | length; [n("high"), n("medium"), n("low")]' "$RUNNER_TEMP/devin-review/findings.json")
           # The model writes the text, and an @name in it would notify a stranger; code is not left
           # out, since telling it from prose takes a Markdown parser. A comment opener in it could
           # be read back as one of the markers below. Both can lengthen the text, so it is cut after
@@ -616,12 +657,78 @@ jobs:
           # the job even after the review is posted: a comment left at an older result would
           # pass for this run's.
           status_marker="<!-- devin-review-status $MODEL -->"
+          # Counts this reviewer's inline comments whose thread is open, this run's included. Prints
+          # nothing when it cannot be read: a number missing from the comment is no reason to fail a
+          # review that is already posted.
+          open_threads() {
+            local threads
+            # shellcheck disable=SC2016 # GraphQL variables, filled from the -f and -F arguments
+            threads=$(gh api graphql --paginate -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$PR" -f query='
+              query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { isResolved comments(first: 1) { nodes { body author { login } } } }
+                  }
+                } }
+              }' --jq '.data.repository.pullRequest.reviewThreads.nodes[] | {open: (.isResolved | not), body: .comments.nodes[0].body, user: .comments.nodes[0].author.login} | @json') \
+              || { echo "::warning::The open review threads could not be read; the status comment leaves their number out." >&2; return 0; }
+            # GraphQL names the account without the [bot] that REST adds.
+            jq -rs --arg m "$marker" '[.[] | select(.open and .user == "github-actions" and ((.body // "") | endswith($m)))] | length' <<< "$threads"
+          }
+          # report <what the run did>
           report() {
-            echo "$1" >> "$GITHUB_STEP_SUMMARY"
-            local id body
-            id=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq '.[] | {id, body, user: .user.login} | @json' \
-              | jq -rs --arg m "$status_marker" '[.[] | select(.user == "github-actions[bot]" and ((.body // "") | endswith($m))) | .id] | first // empty')
-            body=$(jq -nc --arg b "$1"$'\n\n'"$status_marker" '{body: $b}')
+            echo "${HEAD_SHA:0:7} $MODEL $1" >> "$GITHUB_STEP_SUMMARY"
+            local found id body
+            found=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq '.[] | {id, body, user: .user.login} | @json' \
+              | jq -cs --arg m "$status_marker" '[.[] | select(.user == "github-actions[bot]" and ((.body // "") | endswith($m)))] | first // {}')
+            id=$(jq -r '.id // empty' <<< "$found")
+            # The runs so far are kept in the comment itself, as JSON on the line before the marker,
+            # and only entries of the right shape are taken back. The table is built from them anew.
+            body=$(jq -nc --argjson found "$found" --argjson stats "$stats" --argjson sev "$severities" --arg open "$(open_threads)" \
+              --arg result "$1" --arg model "$MODEL" --arg sha "${HEAD_SHA:0:7}" --arg marker "$status_marker" \
+              --arg run "$GITHUB_RUN_ID" --arg runs "$GITHUB_SERVER_URL/$REPO/actions/runs/" '
+              def count: type == "number" and . >= 0 and . == floor and . < 1000000000;
+              def entry: type == "array" and length == 6 and (.[0] | type == "string" and test("^[0-9a-f]{7}$"))
+                and all(.[1:5][]; count) and (.[5] | type == "string" and test("^[0-9]{1,20}$"));
+              def time: if . < 60 then "\(.) 秒" else "\(. / 60 | floor) 分 \(. % 60) 秒" end;
+              def commas: tostring | [match("[0-9]{1,3}(?=([0-9]{3})*$)"; "g").string] | join(",");
+              def row: "| " + join(" | ") + " |";
+              (($found.body // "") | gsub("\r"; "") | rtrimstr("\n" + $marker) | split("\n") | last // ""
+                | ltrimstr("<!-- devin-review-history ") | rtrimstr(" -->") | [fromjson? | arrays | .[] | select(entry)]) as $before
+              # A re-run of the same run replaces its own entry.
+              | (($before | map(select(.[5] != $run))) + [[$sha] + $sev + [$stats.seconds, $run]] | .[-20:]) as $history
+              | {body: ([
+                  "**Devin** `" + $model + "` のレビュー (" + $sha + "): " + $result,
+                  "",
+                  (["今回の指摘", "high", "medium", "low"] | row),
+                  "|---|---:|---:|---:|",
+                  (["件数"] + ($sev | map(tostring)) | row),
+                  "",
+                  (if $open == "" then empty else "未解決の行コメント: " + $open + " 件 (このコメントを書いた時点)", "" end),
+                  "<details><summary>レビューの詳細</summary>",
+                  "",
+                  (["項目", "値"] | row),
+                  "|---|---|",
+                  (["差分", "\($stats.diff_files) ファイル、+\($stats.diff_added) / -\($stats.diff_removed) 行"] | row),
+                  (["Devin が読んだファイル", "\($stats.files_read) / \($stats.files_tracked)"] | row),
+                  (["Devin の実行時間", ($stats.seconds | time)] | row),
+                  (if $stats.tokens_input == null then empty
+                    else ["トークン", "入力 \($stats.tokens_input | commas) (ほかにキャッシュ \($stats.tokens_cached | commas))、出力 \($stats.tokens_output | commas)"] | row end),
+                  (["やり直し", "\([$stats.attempts - 1, 0] | max) 回"] | row),
+                  (["ログ", "[run \($run)](\($runs)\($run))"] | row),
+                  "",
+                  "**これまでのレビュー** (新しい順、\($history | length) 回)",
+                  "",
+                  (["commit", "high", "medium", "low", "実行時間", "ログ"] | row),
+                  "|---|---:|---:|---:|---|---|",
+                  ($history | reverse[] | [.[0], (.[1:4][] | tostring), (.[4] | time), "[run](\($runs)\(.[5]))"] | row),
+                  "",
+                  "</details>",
+                  "",
+                  "<!-- devin-review-history " + ($history | tojson) + " -->",
+                  $marker
+                ] | join("\n"))}')
             if [ -n "$id" ]; then
               gh api -X PATCH "repos/$REPO/issues/comments/$id" --input - <<< "$body" > /dev/null
             else
@@ -789,9 +896,9 @@ jobs:
           dropped_note=
           [ "$dropped" = 0 ] || dropped_note=" / head に無い path で捨てた $dropped 件"
           if [ "$total" = 0 ] && [ "$dropped" = 0 ]; then
-            summary="${HEAD_SHA:0:7} $MODEL 指摘なし"
+            summary="指摘なし"
           else
-            summary="${HEAD_SHA:0:7} $MODEL 行コメント $inline_count 件 / diff の外 $offshown_count 件 / 既出で省略 $repeated_count 件"
+            summary="行コメント $inline_count 件 / diff の外 $offshown_count 件 / 既出で省略 $repeated_count 件"
             [ "$offshown_count" = "$offdiff_count" ] || summary+=" / 本文に収まらず次回に回した $((offdiff_count - offshown_count)) 件"
             summary+="$dropped_note"
           fi
@@ -811,7 +918,7 @@ jobs:
             grep -q 'HTTP 422' "$err" && [ "$inline_count" != 0 ] || exit 1
             echo "::warning::GitHub refused the inline comments; the findings go in the review body instead."
             printf '%s' "$fallback" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" --input - > /dev/null
-            summary="${HEAD_SHA:0:7} $MODEL GitHub が行コメントを受け付けず、$bodyshown_count 件を review の本文に並べた"
+            summary="GitHub が行コメントを受け付けず、$bodyshown_count 件を review の本文に並べた"
             [ "$bodyshown_count" = "$remaining_count" ] || summary+=" / 本文に収まらず次回に回した $((remaining_count - bodyshown_count)) 件"
             summary+="$dropped_note"
           fi

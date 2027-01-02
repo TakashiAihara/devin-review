@@ -54,7 +54,7 @@ check "test.yml: every test script runs" \
   '[ "$(ls "$root"/tests/*.sh | grep -v "/lib.sh$" | xargs -n1 basename | LC_ALL=C sort | tr "\n" " ")" = "$(grep -o "bash tests/[a-z]*.sh" "$root/.github/workflows/test.yml" | sed "s#bash tests/##" | LC_ALL=C sort | tr "\n" " ")" ]'
 
 # lib.sh runs in a fresh bash that inherits the variables a runner exports.
-left=$(RUNNER_TEMP=a GITHUB_WORKSPACE=b GITHUB_OUTPUT=c GITHUB_STEP_SUMMARY=d DEVIN_API_PAT=e DEVIN_API_KEY=h OTEL_LOGS_ENDPOINT=f OTEL_AUTHORIZATION=g bash -c '. "$1"; echo "[${RUNNER_TEMP-}${GITHUB_WORKSPACE-}${GITHUB_OUTPUT-}${GITHUB_STEP_SUMMARY-}${DEVIN_API_PAT-}${DEVIN_API_KEY-}${OTEL_LOGS_ENDPOINT-}${OTEL_AUTHORIZATION-}]"' _ "$root/tests/lib.sh")
+left=$(RUNNER_TEMP=a GITHUB_WORKSPACE=b GITHUB_OUTPUT=c GITHUB_STEP_SUMMARY=d GITHUB_RUN_ID=i GITHUB_SERVER_URL=j DEVIN_API_PAT=e DEVIN_API_KEY=h OTEL_LOGS_ENDPOINT=f OTEL_AUTHORIZATION=g bash -c '. "$1"; echo "[${RUNNER_TEMP-}${GITHUB_WORKSPACE-}${GITHUB_OUTPUT-}${GITHUB_STEP_SUMMARY-}${GITHUB_RUN_ID-}${GITHUB_SERVER_URL-}${DEVIN_API_PAT-}${DEVIN_API_KEY-}${OTEL_LOGS_ENDPOINT-}${OTEL_AUTHORIZATION-}]"' _ "$root/tests/lib.sh")
 check "lib.sh: the runner variables a parent exports are not inherited by the steps" '[ "$left" = "[]" ]'
 
 finish
