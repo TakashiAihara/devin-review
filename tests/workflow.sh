@@ -47,6 +47,8 @@ names=$(y '.jobs.review.steps[].name | select(. != null)' | tr '\n' ',')
 check "review job: the head is checked out before the export, and the export is made before Devin runs" \
   '[ "$names" = "Check the inputs,Write the diff and check out the head,Write the review instructions,Write the Devin home,Export the repository,Run Devin,Check that the diff was read,Read the findings,Collect the logs," ]'
 
+# What the workflow posts is English; a word left in another language would show as a non-ASCII byte.
+check "review.yml: ASCII only" '! LC_ALL=C grep -n "[^ -~	]" "$root/.github/workflows/review.yml"'
 check "dependabot: updates GitHub Actions" '[ "$(yq ".updates[].\"package-ecosystem\"" "$root/.github/dependabot.yml")" = github-actions ]'
 check "test.yml: the actionlint archive is checked against a checksum written in the workflow" \
   'grep -qF "ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" "$root/.github/workflows/test.yml" && ! grep -q "checksums.txt" "$root/.github/workflows/test.yml"'
