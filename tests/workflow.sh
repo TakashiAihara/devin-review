@@ -16,6 +16,15 @@ check "review job: contents read, nothing else" '[ "$(y ".jobs.review.permission
 check "post job: contents read and pull-requests write, nothing else" '[ "$(y ".jobs.post.permissions | to_entries | map(.key + \"=\" + .value) | join(\",\")")" = "contents=read,pull-requests=write" ]'
 check "review job: only a pull request from this repository that no bot started" \
   '[ "$(y ".jobs.review.if" | tr "\n" " " | tr -s " ")" = "github.event_name == '"'"'pull_request'"'"' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '"'"'[bot]'"'"') " ]'
+for job in event review post; do
+  check "$job job: runs on the runner the caller names" '[ "$(y ".jobs.$job.runs-on")" = "\${{ inputs.runner }}" ]'
+done
+check "runner: a caller that names none gets ubuntu-latest" '[ "$(y ".on.workflow_call.inputs.runner.default")" = ubuntu-latest ]'
+if_of() { y ".jobs.review.steps[] | select(.name == \"$1\") | .if"; }
+check "a cancelled or failed run still stops its container and removes its files" \
+  '[ "$(if_of "Stop the container")" = "always() && steps.devin.conclusion != '"'"'skipped'"'"'" ] && [ "$(if_of "Remove the files of this run")" = "always()" ]'
+check "review job: the files are removed last, after the uploads" '[ "$(y ".jobs.review.steps[-1].name")" = "Remove the files of this run" ]'
+check "the containers that hand files back are the image Devin ran in" '[ "$(grep -o "node:22@sha256:[0-9a-f]*" "$wf" | sort | uniq -c | sed "s/^ *//" | cut -d" " -f1)" = 3 ]'
 check "post job: no secret reaches it" '! y ".jobs.post" | grep -q "secrets\."'
 check "event job: any event but a pull request fails the run, with no permission and no secret" \
   '[ "$(y ".jobs.event.if")" = "github.event_name != '"'"'pull_request'"'"'" ] && [ "$(y ".jobs.event.permissions | length")" = 0 ] && ! y ".jobs.event" | grep -q "secrets\." && y ".jobs.event.steps[0].run" | grep -q "^exit 1$"'
@@ -45,7 +54,7 @@ check "devin-review.yml: passes the Devin token registered under either name" \
 
 names=$(y '.jobs.review.steps[].name | select(. != null)' | tr '\n' ',')
 check "review job: the head is checked out before the export, and the export is made before Devin runs" \
-  '[ "$names" = "Check the inputs,Write the diff and check out the head,Write the review instructions,Write the Devin home,Export the repository,Run Devin,Check that the diff was read,Read the findings,Collect the logs," ]'
+  '[ "$names" = "Check the inputs,Check the runner,Take the workspace back,Write the diff and check out the head,Write the review instructions,Write the Devin home,Export the repository,Run Devin,Stop the container,Check that the diff was read,Read the findings,Collect the logs,Remove the files of this run," ]'
 
 # What the workflow posts is English; a word left in another language would show as a non-ASCII byte.
 check "review.yml: ASCII only" '! LC_ALL=C grep -n "[^ -~	]" "$root/.github/workflows/review.yml"'

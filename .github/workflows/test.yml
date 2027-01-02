@@ -18,6 +18,7 @@ jobs:
           persist-credentials: false
       - run: bash tests/workflow.sh
       - run: bash tests/inputs.sh
+      - run: bash tests/runner.sh
       - run: bash tests/home.sh
       - run: bash tests/instructions.sh
       - run: bash tests/diff.sh
