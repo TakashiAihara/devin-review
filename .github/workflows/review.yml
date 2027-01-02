@@ -110,15 +110,18 @@ jobs:
             command -v "$tool" > /dev/null || missing+=("$tool")
           done
           [ "${#missing[@]}" = 0 ] || { echo "::error::The runner lacks: ${missing[*]} (see README)"; exit 1; }
-          python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "::error::The runner's python3 is older than 3.10 (see README)"; exit 1; }
+          python3 -I -c 'import sqlite3, sys; sys.exit(sys.version_info < (3, 10))' 2> /dev/null || { echo "::error::The runner's python3 is older than 3.10 or has no sqlite3 module (see README)"; exit 1; }
           docker info > /dev/null 2>&1 || { echo "::error::The runner's user cannot reach a Docker daemon (see README)"; exit 1; }
       # A job that ran in a container on the same self-hosted runner leaves the checkout owned by root,
       # and the checkout below cannot replace those files as the runner's user (seen on a runner). A
-      # runner that died in the middle of a review leaves the files of that run, the key among them.
+      # runner that died in the middle of a review leaves that run's container and files, the key
+      # among them.
       - name: Take the workspace back
         shell: bash
         run: |
           old="$RUNNER_TEMP/devin-review"
+          # The container of a dead runner's review goes on without it, and still writes there.
+          [ ! -s "$old/cid" ] || docker rm -f "$(cat "$old/cid")" > /dev/null 2>&1 || true
           for dir in "$GITHUB_WORKSPACE" "$old"; do
             # A find that cannot enter a directory has still printed it.
             if [ -n "$(find "$dir" ! -user "$(id -u)" -print -quit 2> /dev/null)" ]; then
