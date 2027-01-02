@@ -75,7 +75,7 @@ run_step $'0||[]\n'
 check "one good attempt: exits 0 and Devin is called once" '[ "$rc" = 0 ] && [ "$devin_n" = 1 ]'
 check "one good attempt: the number of attempts and the seconds are written" 'grep -Eqx "1 [0-9]+" "$home/out/run"'
 check "one good attempt: the reply is what Devin wrote to stdout" '[ "$(cat "$home/out/reply.md")" = "[]" ]'
-prefix="run${tab}--rm${tab}-v${tab}$work/rt/devin-review/repo:/repo:ro${tab}-v${tab}$work/rt/devin-review/pr:/pr:ro${tab}-v${tab}$home:/devin-home${tab}-e${tab}HOME=/devin-home${tab}-e${tab}XDG_CONFIG_HOME=/devin-home/.config${tab}-e${tab}XDG_DATA_HOME=/devin-home/.local/share${tab}-w${tab}/repo${tab}node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63${tab}bash${tab}-c${tab}"
+prefix="run${tab}--rm${tab}--cidfile${tab}$work/rt/devin-review/cid${tab}-v${tab}$work/rt/devin-review/repo:/repo:ro${tab}-v${tab}$work/rt/devin-review/pr:/pr:ro${tab}-v${tab}$home:/devin-home${tab}-e${tab}HOME=/devin-home${tab}-e${tab}XDG_CONFIG_HOME=/devin-home/.config${tab}-e${tab}XDG_DATA_HOME=/devin-home/.local/share${tab}-w${tab}/repo${tab}node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63${tab}bash${tab}-c${tab}"
 line=$(head -n 1 "$FAKE/docker_calls")
 check "one good attempt: docker gets exactly the specified arguments before the command" '[ "${line:0:${#prefix}}" = "$prefix" ]'
 check "one good attempt: the container runs as root and the repository mount is the export, not the workspace" \

@@ -14,6 +14,10 @@ on:
         description: Devin CLI release to review with
         type: string
         default: "3000.17.27"
+      runner:
+        description: Label of the runner every job runs on; a self-hosted one needs the tools the README lists
+        type: string
+        default: ubuntu-latest
       otel-logs-endpoint:
         description: OTLP/HTTP logs URL that receives Devin's log events; empty sends nothing
         type: string
@@ -38,7 +42,7 @@ jobs:
   # A caller left on a schedule or a dispatch would otherwise get skipped jobs and a green run.
   event:
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     permissions: {}
     steps:
@@ -56,7 +60,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !endsWith(github.actor, '[bot]')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     # Two attempts of 25 minutes each, plus the install.
     timeout-minutes: 60
     # A push makes the review of the previous head pointless. The model is in the group so a
@@ -96,6 +100,18 @@ jobs:
           # upload-artifact refuses some characters in a name. The model is turned into the
           # same slug for both artifacts and for the post job.
           echo "slug=$(printf '%s' "$MODEL" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+      # A hosted runner has all of this. A self-hosted one may not, and without this step the run would
+      # fail later with a message about something else, or only in the post job, after Devin ran.
+      - name: Check the runner
+        shell: bash
+        run: |
+          missing=()
+          for tool in docker gh git jq python3; do
+            command -v "$tool" > /dev/null || missing+=("$tool")
+          done
+          [ "${#missing[@]}" = 0 ] || { echo "::error::The runner lacks: ${missing[*]} (see README)"; exit 1; }
+          python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "::error::The runner's python3 is older than 3.10 (see README)"; exit 1; }
+          docker info > /dev/null 2>&1 || { echo "::error::The runner's user cannot reach a Docker daemon (see README)"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge base below needs the history of both sides.
@@ -148,6 +164,8 @@ jobs:
           mkdir -p "$home"
           : > "$out"
           git cat-file -e "$BASE_SHA:$config" 2> /dev/null || { echo "No $config on the base"; exit 0; }
+          # Checked here, not with the other tools: only a repository with this file needs it.
+          command -v yq > /dev/null || { echo "::error::The runner lacks yq, which reads $config (see README)"; exit 1; }
           yaml=$(git show "$BASE_SHA:$config")
           json=$(yq -o=json -I=0 '.' - <<< "$yaml") || { echo "::error file=$config::not valid YAML"; exit 1; }
           # A blank string would add an empty heading to the prompt, so it counts as not given.
@@ -300,6 +318,7 @@ jobs:
       # everywhere by default. In a container the only things to read are the repository, the
       # diff and the Devin home, and the deny rule hides the Devin home.
       - name: Run Devin
+        id: devin
         env:
           MODEL: ${{ inputs.model }}
           DEVIN_VERSION: ${{ inputs.devin-version }}
@@ -357,7 +376,9 @@ jobs:
           EOF
           # Root in the container: the runner's uid has no passwd entry in node:22, and a lookup of
           # the current user can fail without one (not measured on a hosted runner). Root has one.
-          docker run --rm \
+          # The id is for the step that removes the container when the run is cancelled.
+          rm -f "$RUNNER_TEMP/devin-review/cid"
+          docker run --rm --cidfile "$RUNNER_TEMP/devin-review/cid" \
             -v "$RUNNER_TEMP/devin-review/repo:/repo:ro" \
             -v "$RUNNER_TEMP/devin-review/pr:/pr:ro" \
             -v "$home:/devin-home" \
@@ -366,6 +387,28 @@ jobs:
             -e XDG_DATA_HOME=/devin-home/.local/share \
             -w /repo \
             "$image" bash -c "$inner" bash "$MODEL" "$DEVIN_VERSION" "$(id -u)" "$(id -g)"
+      # A cancelled run ends docker's client, not the container: it would go on for up to 25 minutes
+      # with the key. A hosted runner is thrown away with it, a self-hosted one is not. What the
+      # container wrote as root is handed back too, since it was stopped before it could.
+      - name: Stop the container
+        if: always() && steps.devin.conclusion != 'skipped'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/devin-review"
+          [ -s "$dir/cid" ] || { echo "No container was started"; exit 0; }
+          docker rm -f "$(cat "$dir/cid")" > /dev/null 2>&1 || true
+          # --rm may be removing it at the same moment, which takes a little longer than the command.
+          for left in 9 8 7 6 5 4 3 2 1 0; do
+            docker container inspect "$(cat "$dir/cid")" > /dev/null 2>&1 || break
+            [ "$left" != 0 ] || { echo "::error::The container of this run could not be removed from the runner"; exit 1; }
+            sleep 1
+          done
+          # A find that cannot enter a directory has still printed it.
+          if [ -n "$(find "$dir/home" ! -user "$(id -u)" -print -quit 2> /dev/null)" ]; then
+            docker run --rm -v "$dir/home:/devin-home" \
+              node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 \
+              chown -R "$(id -u):$(id -g)" /devin-home
+          fi
       # A reply of [] from a run that never read the diff, or read only its first part, would look
       # like a change with no problem.
       - name: Check that the diff was read
@@ -592,10 +635,15 @@ jobs:
           path: ${{ runner.temp }}/devin-review/logs
           if-no-files-found: ignore
           retention-days: 14
+      # The home holds the key, and a self-hosted runner keeps its disk between jobs.
+      - name: Remove the files of this run
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/devin-review"
 
   post:
     needs: review
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     # Two runs posting at once would each miss the other's comments and post a finding twice.
     concurrency:
