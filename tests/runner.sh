@@ -80,6 +80,20 @@ run_stop abc123 0 $((me + 1))
 check "files of another user in the home: handed back to the runner's uid and gid, with only the home mounted" \
   '[ "$rc" = 0 ] && grep -Eqx "run${tab}--rm${tab}-v${tab}$home:/devin-home${tab}node:22@sha256:[0-9a-f]{64}${tab}chown${tab}-R${tab}$((me + 1)):4343${tab}/devin-home${tab}" "$FAKE/docker_calls"'
 
+extract review "Take the workspace back"
+# run_back <uid of the runner>
+run_back() {
+  rm -rf "$work/space"; mkdir -p "$work/space/.git"
+  : > "$FAKE/docker_calls"; echo "$1" > "$FAKE/uid"
+  rc=0
+  PATH="$work/bin:$PATH" GITHUB_WORKSPACE="$work/space" bash -eo pipefail "$work/step.sh" > "$work/step.out" 2>&1 || rc=$?
+}
+run_back "$me"
+check "a workspace the runner owns: docker is not called" '[ "$rc" = 0 ] && [ ! -s "$FAKE/docker_calls" ]'
+run_back $((me + 1))
+check "a workspace with files of another user: handed back to the runner's uid and gid, with only the workspace mounted" \
+  '[ "$rc" = 0 ] && grep -Eqx "run${tab}--rm${tab}-v${tab}$work/space:/workspace${tab}node:22@sha256:[0-9a-f]{64}${tab}chown${tab}-R${tab}$((me + 1)):4343${tab}/workspace${tab}" "$FAKE/docker_calls"'
+
 extract review "Remove the files of this run"
 mkdir -p "$work/rt/devin-review/home" "$work/rt/other"
 RUNNER_TEMP="$work/rt" bash -eo pipefail "$work/step.sh"

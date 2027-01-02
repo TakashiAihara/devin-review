@@ -112,6 +112,17 @@ jobs:
           [ "${#missing[@]}" = 0 ] || { echo "::error::The runner lacks: ${missing[*]} (see README)"; exit 1; }
           python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "::error::The runner's python3 is older than 3.10 (see README)"; exit 1; }
           docker info > /dev/null 2>&1 || { echo "::error::The runner's user cannot reach a Docker daemon (see README)"; exit 1; }
+      # A job that ran in a container on the same self-hosted runner leaves the checkout owned by root,
+      # and the checkout below cannot replace those files as the runner's user (seen on a runner).
+      - name: Take the workspace back
+        shell: bash
+        run: |
+          # A find that cannot enter a directory has still printed it.
+          if [ -n "$(find "$GITHUB_WORKSPACE" ! -user "$(id -u)" -print -quit 2> /dev/null)" ]; then
+            docker run --rm -v "$GITHUB_WORKSPACE:/workspace" \
+              node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 \
+              chown -R "$(id -u):$(id -g)" /workspace
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge base below needs the history of both sides.
@@ -403,7 +414,6 @@ jobs:
             [ "$left" != 0 ] || { echo "::error::The container of this run could not be removed from the runner"; exit 1; }
             sleep 1
           done
-          # A find that cannot enter a directory has still printed it.
           if [ -n "$(find "$dir/home" ! -user "$(id -u)" -print -quit 2> /dev/null)" ]; then
             docker run --rm -v "$dir/home:/devin-home" \
               node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 \
