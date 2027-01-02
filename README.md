@@ -75,7 +75,7 @@ A private repository can run the reviews on a runner of its own, for example to 
 ```
 
 - Do not do this in a public repository. Anyone can open a pull request there, and GitHub advises against self-hosted runners for that reason. This workflow skips pull requests from forks, but the repository's other workflows may not.
-- The input takes one label. To pick one of several runners, give it a label of its own.
+- The input takes one label. The jobs of one run can land on different runners of that label, so every one of them needs the tools below. To pick one of several runners, give it a label of its own.
 - The runner needs Linux, `git`, `jq`, `gh`, `python3` 3.10 or later, and Docker that the runner's user can reach. A repository with `.github/devin-review.yaml` needs `yq` too, the Go one by mikefarah. The first steps fail and name what is missing.
 - The Docker daemon has to see the runner's own file system, since the repository and the diff are mounted from the runner's temporary directory. A runner that is itself a container using the host's Docker socket does not work unless that directory has the same path on the host.
 - A review holds the runner while Devin works, mostly 5 to 10 minutes and up to 50. With one runner, the repository's other jobs wait for it.
